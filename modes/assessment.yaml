@@ -1,0 +1,6 @@
+mode: assessment
+phases: [recon, enum, exploit, postex, report]
+report_profile: assessment
+additional_roe:
+  denied_actions: [denial of service, persistence]
+library_defaults: [T-REC-*, T-DSC-*, T-INI-*]

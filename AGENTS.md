@@ -1,0 +1,45 @@
+# AGENTS.md — openharness-sec
+
+openharness-sec offensive-security engagement toolkit. Governing spec:
+`OPENHARNESS-SEC-SPEC.md` v1.0.0 (normative; wins all conflicts).
+
+## Layout
+
+- `skills/` — stdlib-only Python CLIs. `_common.py` is shared internals
+  (hash chains, YAML-subset parser, redaction). Public skills:
+  `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
+  `findings.py`, `reportgen.py`, `library.py`, `oracle.py`.
+- `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
+  redaction patterns, tool→class map.
+- `templates/` — engagement/bounty/report skeletons.
+- `modes/` — mode packs (yaml subset).
+- `techniques/` — hash-chained technique library + `LIBRARY.manifest`.
+- `engagements/` — per-engagement working dirs (AUTH.md, GATES.md,
+  scope.json, validated.json, `.auth/`, findings/, report/).
+- `tests/` — offline unittest/pytest suites.
+
+## Commands
+
+- Tests: `python3 -m pytest tests/ -q` (or `python3 -m unittest`)
+- Skill smoke: `python3 skills/<name>.py --help` must exit 0
+- All skills accept `--repo-root <path>` to relocate `engagements/` and
+  `techniques/` (tests use temp dirs); templates/modes/SELF always read
+  from the toolkit checkout.
+
+## Conventions
+
+- Python 3.13, **stdlib only** — no third-party imports in skills/.
+- Machine-parsed yaml is a deliberately tiny subset (see `_common.py`
+  docstring): `key: value`, `[a, b]` flow lists, `- item` block lists,
+  one-level nesting, `#` comments. Anything else fails closed.
+- `decisions.log` is append-only JSONL, hash-chained (`prev`/`self`).
+  Never edit, truncate, or reorder it.
+- AUTH.md is written by the human principal only; `signature.body_hash`
+  covers the body before the `signature:` line.
+- Exit codes for scope.py: 0 ok, 1 halted/no-validation, 2 out-of-scope,
+  3 invalid authorization, 4 window closed/quiet hours, 5 ROE/gate
+  denial, 6 resolution rebinding/ambiguous.
+- Findings are directories with lifecycle `draft → verified →
+  reported`; `reported` only via reportgen.py.
+- Reports are compiled deterministically — no timestamps in the body.
+- No AI attribution in commits/PRs.

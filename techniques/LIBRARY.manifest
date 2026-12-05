@@ -1,0 +1,6 @@
+# LIBRARY.manifest — chain head for the technique library
+# entries: ordered list of technique ids (T-<CAT>-<nnn>)
+# head: self-hash of the last entry's meta.yaml
+entries: []
+head: null
+spec_version: 1.0.0

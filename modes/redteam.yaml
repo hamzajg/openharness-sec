@@ -1,0 +1,15 @@
+mode: redteam
+phases: [recon, initial-access, persistence-limited, objectives, cover-tracks-limited]
+report_profile: redteam
+additional_roe:
+  denied_actions: [mass scanning, loud enumeration, data destruction]
+  gates:
+    - id: G-RT-1
+      requires_human: principal
+      applies_to: persistence
+      per_target: true
+    - id: G-RT-2
+      requires_human: principal
+      applies_to: destructive
+      per_target: true
+library_defaults: [T-INI-*, T-EXE-*]

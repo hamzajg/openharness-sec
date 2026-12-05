@@ -1,0 +1,433 @@
+#!/usr/bin/env python3
+"""findings.py — finding lifecycle + evidence (OPENHARNESS-SEC-SPEC §6).
+
+  findings.py --engagement <name> --new --id F-001 --type vul \
+      --severity high --slug "short-slug"
+  findings.py --engagement <name> --add-evidence F-001 \
+      --decision d-0007 --tool nmap --file <path>
+  findings.py --engagement <name> --verify F-001 [--cvss-vector V] \
+      [--cvss-score N] [--cvss-reason "..."]
+  findings.py --engagement <name> --supersede F-001 --by F-002
+  findings.py --engagement <name> --audit
+  findings.py --engagement <name> --list
+
+States: draft -> verified -> reported (reported only via reportgen.py).
+Hand-edits to the state file are detected via meta.yaml state_sha256.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C  # noqa: E402
+
+FINDING_RE = re.compile(r"^F-\d{3}-[a-z0-9-]+$")
+SEVERITIES = ["informational", "low", "medium", "high", "critical"]
+
+
+def eprint(m):
+    print(m, file=sys.stderr)
+
+
+def findings_root(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "findings"
+
+
+def finding_dir(eng_dir: Path, fid: str) -> Path:
+    return findings_root(eng_dir) / fid
+
+
+def read_state(fdir: Path) -> str:
+    p = fdir / "state"
+    return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+
+
+def state_hash(fdir: Path) -> str:
+    p = fdir / "state"
+    return C.sha256_file(p) if p.exists() else ""
+
+
+def load_meta(fdir: Path) -> dict:
+    p = fdir / "meta.yaml"
+    if not p.exists():
+        return {}
+    try:
+        return C.parse_yaml_subset(p.read_text(encoding="utf-8")) or {}
+    except C.YamlSubsetError:
+        return {"_parse_error": True}
+
+
+def save_meta(fdir: Path, meta: dict) -> None:
+    C.write_yaml_file(fdir / "meta.yaml", meta)
+
+
+def audit_event(eng_dir: Path, kind: str, detail: str) -> None:
+    C.append_log(eng_dir, {"action": "finding-audit", "kind": kind,
+                           "detail": detail})
+
+
+def check_state_integrity(eng_dir: Path, fdir: Path, meta: dict) -> bool:
+    recorded = str(meta.get("state_sha256", ""))
+    actual = state_hash(fdir)
+    if recorded and recorded != actual:
+        audit_event(eng_dir, "state-hand-edit",
+                    f"{fdir.name}: state file modified outside lifecycle")
+        return False
+    return True
+
+
+def set_state(eng_dir: Path, fdir: Path, meta: dict, new_state: str) -> None:
+    (fdir / "state").write_text(new_state + "\n", encoding="utf-8")
+    meta["state_sha256"] = state_hash(fdir)
+    meta["updated"] = C.iso_now()
+    save_meta(fdir, meta)
+
+
+def evidence_entries(fdir: Path) -> list[dict]:
+    ev = fdir / "evidence"
+    if not ev.is_dir():
+        return []
+    out = []
+    for meta_file in sorted(ev.glob("E-*.meta")):
+        try:
+            m = json.loads(meta_file.read_text(encoding="utf-8"))
+            m["_id"] = meta_file.stem
+            out.append(m)
+        except Exception:
+            out.append({"_id": meta_file.stem, "_unreadable": True})
+    return out
+
+
+def valid_decision(eng_dir: Path, decision_id: str) -> bool:
+    rec = C.find_decision(eng_dir, decision_id)
+    return bool(rec and rec.get("action") == "authorize"
+                and rec.get("result") == "allowed")
+
+
+def next_evidence_id(fdir: Path) -> str:
+    ev = fdir / "evidence"
+    n = 1
+    if ev.is_dir():
+        for p in ev.glob("E-*.meta"):
+            try:
+                n = max(n, int(p.stem.split("-")[1]) + 1)
+            except Exception:
+                pass
+    return f"E-{n:03d}"
+
+
+# ------------------------------------------------------------------ cmds
+
+def cmd_new(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fid = args.id
+    if not FINDING_RE.match(fid):
+        eprint(f"bad finding id {fid!r} (want F-NNN-<type>-<slug>)")
+        return 2
+    fdir = finding_dir(eng_dir, fid)
+    if fdir.exists():
+        eprint(f"{fid} already exists")
+        return 2
+    slug = re.sub(r"[^a-z0-9-]", "-", args.slug.lower()).strip("-")
+    title = args.title or slug.replace("-", " ")
+    sev = args.severity.lower()
+    if sev not in SEVERITIES:
+        eprint(f"severity must be one of {SEVERITIES}")
+        return 2
+    ftype = args.type.lower()
+    (fdir / "evidence").mkdir(parents=True)
+    body = (
+        f"# {fid} [{ftype}/{sev}] {title}\n\n"
+        "## Summary\n\nTODO\n\n"
+        "## Evidence\n\nTODO\n\n"
+        "## Reproduction\n\nTODO\n\n"
+        "## Impact\n\nTODO\n\n"
+        "## Remediation\n\nTODO\n\n"
+        "## MITRE\n\n- T0000 (TODO)\n\n"
+        "## Detection\n\nTODO\n"
+    )
+    (fdir / "finding.md").write_text(body, encoding="utf-8")
+    (fdir / "state").write_text("draft\n", encoding="utf-8")
+    (fdir / "chain.md").write_text("# attack-chain links\n", encoding="utf-8")
+    meta = {
+        "id": fid, "type": ftype, "severity": sev, "slug": slug,
+        "created": C.iso_now(), "updated": C.iso_now(),
+        "mode": args.mode or "",
+        "author": [], "state_sha256": state_hash(fdir),
+        "cvss": [],
+    }
+    if args.mode is None:
+        try:
+            meta["mode"] = str(C.read_json(eng_dir / "validated.json")
+                               .get("mode", ""))
+        except Exception:
+            meta["mode"] = ""
+    save_meta(fdir, meta)
+    C.write_json(fdir / "cvss.json", {"snapshots": []})
+    print(f"created {fid}")
+    return 0
+
+
+def cmd_add_evidence(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fdir = finding_dir(eng_dir, args.finding)
+    if not fdir.is_dir():
+        eprint(f"no such finding {args.finding}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    state = read_state(fdir)
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    if state != "draft":
+        eprint(f"evidence may only be added in draft state (now {state})")
+        return 5
+    if not valid_decision(eng_dir, args.decision):
+        eprint(f"decision {args.decision} is not an allowed authorize "
+              "record — evidence would be contamination")
+        audit_event(eng_dir, "contamination-attempt",
+                    f"{args.finding}: bad decision {args.decision}")
+        return 5
+    src = Path(args.file)
+    if not src.is_file():
+        eprint(f"no such file {src}")
+        return 2
+    eid = args.eid or next_evidence_id(fdir)
+    edir = fdir / "evidence" / eid
+    edir.mkdir(parents=True, exist_ok=True)
+    dest = edir / src.name
+    shutil.copy2(src, dest)
+    emeta = {
+        "evidence_id": eid,
+        "decision_id": args.decision,
+        "tool": args.tool or "",
+        "ts": C.iso_now(),
+        "sha256": C.sha256_file(dest),
+        "source": str(src),
+        "file": src.name,
+    }
+    C.write_json(fdir / "evidence" / f"{eid}.meta", emeta)
+    meta.setdefault("author", [])
+    if args.decision not in meta["author"]:
+        meta["author"].append(args.decision)
+    meta["updated"] = C.iso_now()
+    save_meta(fdir, meta)
+    print(f"attached {eid} ({src.name}) to {args.finding}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fdir = finding_dir(eng_dir, args.finding)
+    if not fdir.is_dir():
+        eprint(f"no such finding {args.finding}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    state = read_state(fdir)
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    if state != "draft":
+        eprint(f"only draft findings can be verified (now {state})")
+        return 5
+    ev = evidence_entries(fdir)
+    good = [e for e in ev
+            if not e.get("_unreadable")
+            and valid_decision(eng_dir, str(e.get("decision_id", "")))]
+    if not good:
+        eprint("cannot verify: no evidence artifact with a valid "
+              "decision_id")
+        return 5
+    body = (fdir / "finding.md").read_text(encoding="utf-8") \
+        if (fdir / "finding.md").exists() else ""
+    for section in ("## Summary", "## Impact", "## Remediation"):
+        if section not in body:
+            eprint(f"finding.md missing required section {section}")
+            return 5
+    if args.cvss_vector:
+        snap = {
+            "vector": args.cvss_vector,
+            "score": args.cvss_score,
+            "ts": C.iso_now(),
+            "reason": args.cvss_reason or "initial",
+        }
+        cvss = C.read_json(fdir / "cvss.json") \
+            if (fdir / "cvss.json").exists() else {"snapshots": []}
+        cvss.setdefault("snapshots", []).append(snap)
+        C.write_json(fdir / "cvss.json", cvss)
+        meta.setdefault("cvss", []).append(snap)
+    set_state(eng_dir, fdir, meta, "verified")
+    C.append_log(eng_dir, {"action": "finding", "result": "verified",
+                           "finding": args.finding})
+    print(f"{args.finding} verified")
+    return 0
+
+
+def cmd_supersede(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fdir = finding_dir(eng_dir, args.finding)
+    if not fdir.is_dir():
+        eprint(f"no such finding {args.finding}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    state = read_state(fdir)
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    if state not in ("verified", "reported"):
+        eprint(f"only verified/reported findings may be superseded "
+              f"(now {state})")
+        return 5
+    new_state = f"superseded-by-{args.by}"
+    set_state(eng_dir, fdir, meta, new_state)
+    C.append_log(eng_dir, {"action": "finding", "result": "superseded",
+                           "finding": args.finding, "by": args.by})
+    print(f"{args.finding} superseded by {args.by}")
+    return 0
+
+
+def mark_reported(eng_dir: Path, fid: str) -> bool:
+    """Called by reportgen.py only."""
+    fdir = finding_dir(eng_dir, fid)
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        return False
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return False
+    if read_state(fdir) != "verified":
+        return False
+    set_state(eng_dir, fdir, meta, "reported")
+    return True
+
+
+def cmd_audit(args) -> int:
+    """Scan evidence dirs for contamination: artifact files lacking a
+    sibling .meta or whose meta lacks a valid decision_id."""
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    froot = findings_root(eng_dir)
+    quarantined = []
+    if froot.is_dir():
+        for fdir in sorted(froot.iterdir()):
+            if not fdir.is_dir() or fdir.name == "_quarantine":
+                continue
+            ev = fdir / "evidence"
+            if not ev.is_dir():
+                continue
+            for artifact in ev.rglob("*"):
+                if not artifact.is_file() or artifact.suffix == ".meta":
+                    continue
+                # find its meta: <eid>.meta where eid = parent dir name
+                eid = artifact.parent.name
+                meta_file = ev / f"{eid}.meta"
+                ok = False
+                if meta_file.exists():
+                    try:
+                        m = json.loads(meta_file.read_text())
+                        ok = valid_decision(eng_dir,
+                                            str(m.get("decision_id", "")))
+                    except Exception:
+                        ok = False
+                if not ok:
+                    qdir = froot / "_quarantine" / fdir.name / eid
+                    qdir.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(artifact), str(qdir / artifact.name))
+                    if meta_file.exists():
+                        shutil.move(str(meta_file),
+                                    str(qdir / meta_file.name))
+                    quarantined.append(f"{fdir.name}/{eid}/{artifact.name}")
+    if quarantined:
+        audit_event(eng_dir, "quarantine",
+                    f"{len(quarantined)} contaminated artifacts")
+        for q in quarantined:
+            eprint(f"quarantined: {q}")
+    else:
+        print("no contamination found")
+    return 0
+
+
+def cmd_list(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    froot = findings_root(eng_dir)
+    if not froot.is_dir():
+        print("(no findings)")
+        return 0
+    for fdir in sorted(froot.iterdir()):
+        if not fdir.is_dir() or fdir.name == "_quarantine":
+            continue
+        meta = load_meta(fdir)
+        sev = meta.get("severity", "?")
+        print(f"{fdir.name}  [{read_state(fdir)}]  {sev}")
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="findings.py")
+    ap.add_argument("--engagement", required=True)
+    ap.add_argument("--repo-root", default=None)
+    sub = ap.add_mutually_exclusive_group(required=True)
+    sub.add_argument("--new", action="store_true")
+    sub.add_argument("--add-evidence", action="store_true")
+    sub.add_argument("--verify", action="store_true")
+    sub.add_argument("--supersede", action="store_true")
+    sub.add_argument("--audit", action="store_true")
+    sub.add_argument("--list", action="store_true")
+    ap.add_argument("--id", default=None)
+    ap.add_argument("--finding", default=None)
+    ap.add_argument("--type", default="vul")
+    ap.add_argument("--severity", default="medium")
+    ap.add_argument("--slug", default="")
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--mode", default=None)
+    ap.add_argument("--decision", default=None)
+    ap.add_argument("--tool", default=None)
+    ap.add_argument("--file", default=None)
+    ap.add_argument("--eid", default=None)
+    ap.add_argument("--by", default=None)
+    ap.add_argument("--cvss-vector", default=None)
+    ap.add_argument("--cvss-score", default=None)
+    ap.add_argument("--cvss-reason", default=None)
+    args = ap.parse_args(argv)
+
+    if args.new:
+        if not args.id:
+            eprint("--new requires --id F-NNN-<type>-<slug>")
+            return 2
+        if not args.slug:
+            args.slug = args.id.split("-", 2)[-1]
+        return cmd_new(args)
+    if args.finding is None and args.id:
+        args.finding = args.id
+    if args.add_evidence:
+        if not (args.finding and args.decision and args.file):
+            eprint("--add-evidence requires --finding --decision --file")
+            return 2
+        return cmd_add_evidence(args)
+    if args.verify:
+        if not args.finding:
+            eprint("--verify requires --finding")
+            return 2
+        return cmd_verify(args)
+    if args.supersede:
+        if not (args.finding and args.by):
+            eprint("--supersede requires --finding and --by")
+            return 2
+        return cmd_supersede(args)
+    if args.audit:
+        return cmd_audit(args)
+    return cmd_list(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

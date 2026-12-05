@@ -1,0 +1,109 @@
+"""Shared fixtures for openharness-sec offline tests. Stdlib only."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "skills"))
+
+import _common as C  # noqa: E402
+import scope as S  # noqa: E402
+import scaffold  # noqa: E402
+import findings as F  # noqa: E402
+import reportgen  # noqa: E402
+import library  # noqa: E402
+import oracle  # noqa: E402
+import runtool  # noqa: E402
+
+PRINCIPAL = "Test Principal"
+WINDOW_START = "2020-01-01T00:00:00Z"
+WINDOW_END = "2099-01-01T00:00:00Z"
+
+
+def run(fn, argv):
+    """Call a skill main() capturing output; returns (rc, stdout, stderr)."""
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = fn(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+def auth_text(name="eng-test", mode="assessment", principal=PRINCIPAL,
+              allow=None, deny=None, window=None, extra=""):
+    allow = allow if allow is not None else ["10.0.0.0/8", "127.0.0.0/8",
+                                             "app.test", "*.example.com"]
+    deny = deny or []
+    ws, we = window or (WINDOW_START, WINDOW_END)
+    head = f"""# AUTH.md — test authorization
+principal: "{principal}"
+organization: "Test Org"
+engagement_name: "{name}"
+mode: {mode}
+window_start: "{ws}"
+window_end: "{we}"
+authorization_doc: "test-sow-inline"
+{extra}
+scope:
+  allow:
+{chr(10).join('    - "' + t + '"' for t in allow)}
+  deny:
+{chr(10).join('    - "' + t + '"' for t in deny) if deny else '    - "192.0.2.255/32"  # TEST-NET-3, unreachable placeholder'}
+"""
+    # body hash covers everything before the signature: line
+    body = head.rstrip() + "\n"
+    body_hash = hashlib.sha256(body.encode()).hexdigest()
+    return body + f"""signature:
+  body_hash: "{body_hash}"
+  acknowledged_by: "{principal}"
+  acknowledged_at: "2025-01-01T00:00:00Z"
+"""
+
+
+def gates_text(roe=""):
+    return f"""# GATES.md — test gates
+
+## ROE
+{roe}
+"""
+
+
+def make_engagement(tmp_path, name="eng-test", mode="assessment",
+                    auth_kwargs=None, gates_roe="", repo_root=None):
+    """Scaffold + write AUTH.md/GATES.md + validate. Returns eng_dir."""
+    rr = str(repo_root or tmp_path)
+    rc, out, err = run(scaffold.main,
+                       ["--name", name, "--mode", mode,
+                        "--repo-root", rr])
+    assert rc == 0, f"scaffold failed: {err}"
+    eng = Path(rr) / "engagements" / name
+    ak = auth_kwargs or {}
+    (eng / "AUTH.md").write_text(auth_text(name=name, mode=mode, **ak))
+    if gates_roe:
+        (eng / "GATES.md").write_text(gates_text(gates_roe))
+    rc, out, err = run(S.main,
+                       ["--engagement", name, "--repo-root", rr,
+                        "--action", "validate"])
+    assert rc == 0, f"validate failed: {err}"
+    return eng
+
+
+def authorize(name, repo_root, targets, cls, tool=None, now=None):
+    argv = ["--engagement", name, "--repo-root", str(repo_root),
+            "--action", "authorize", "--targets", targets,
+            "--action-class", cls]
+    if tool:
+        argv += ["--tool", tool]
+    if now:
+        argv += ["--now", now]
+    return run(S.main, argv)
+
+
+def patch_resolver(ips):
+    """Context manager replacing scope.resolve_host."""
+    import unittest.mock as mock
+    return mock.patch.object(S, "resolve_host", lambda h: list(ips))

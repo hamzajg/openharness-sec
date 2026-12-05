@@ -1,0 +1,6 @@
+mode: bounty
+phases: [recon, validate, report]
+report_profile: bounty
+additional_roe:
+  denied_actions: [denial of service, social engineering, physical access]
+library_defaults: []

@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""scope.py — THE CHOKE POINT (OPENHARNESS-SEC-SPEC §3/§4).
+
+Single mandatory entry point for all target-touching actions.
+
+  scope.py --engagement <name> --action=validate
+  scope.py --engagement <name> --action=authorize \
+      --targets <t,...> --action-class <class> [--tool <tool>]
+  scope.py --engagement <name> --action=status
+
+Exit codes: 0 allowed | 1 halted/no-validation/revoked |
+2 out-of-scope/parse | 3 invalid authorization | 4 window closed/quiet |
+5 ROE/gate denial | 6 resolution rebinding/ambiguous.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import socket
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C  # noqa: E402
+
+
+def eprint(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def resolve_host(host: str) -> list[str]:
+    """Resolve a hostname to IPs. Tests monkeypatch this."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as e:
+        raise C.YamlSubsetError(f"resolution failed for {host}: {e}")
+    ips = sorted({i[4][0] for i in infos})
+    if not ips:
+        raise C.YamlSubsetError(f"no addresses for {host}")
+    return ips
+
+
+def load_validated(eng_dir: Path):
+    """Return (validated_dict|None, exit_code_reason|None)."""
+    vp = eng_dir / "validated.json"
+    sp = eng_dir / "scope.json"
+    if not vp.exists() or not sp.exists():
+        return None, "no validated.json"
+    try:
+        val = C.read_json(vp)
+    except Exception:
+        return None, "validated.json unreadable"
+    # self-hash integrity
+    if val.get("self") != C.record_self_hash(val):
+        return None, "validated.json self-hash mismatch (tampered)"
+    # scope_hash must match scope.json on disk
+    if val.get("scope_hash") != C.sha256_file(sp):
+        return None, "scope.json changed since validation (tampered)"
+    return val, None
+
+
+def check_window(val: dict, now) -> int | None:
+    w = val.get("window") or {}
+    try:
+        start = C.parse_iso(str(w.get("start")))
+        end = C.parse_iso(str(w.get("end")))
+    except Exception:
+        return 3
+    if now < start or now > end:
+        return 4
+    return None
+
+
+def verify_signature(eng_dir: Path, auth: dict) -> tuple[bool, str]:
+    p = eng_dir / "AUTH.md"
+    text = p.read_text(encoding="utf-8")
+    sig = C.auth_signature_block(text)
+    if not sig:
+        return False, "missing signature block"
+    expected = C.auth_body_hash(text)
+    if sig.get("body_hash") != expected:
+        return False, f"signature body_hash mismatch (expected {expected})"
+    if str(sig.get("acknowledged_by", "")) != str(auth.get("principal", "")):
+        return False, "acknowledged_by does not match principal"
+    try:
+        C.parse_iso(str(sig.get("acknowledged_at", "")))
+    except Exception:
+        return False, "acknowledged_at unparseable"
+    return True, "ok"
+
+
+# ---------------------------------------------------------- scope matching
+
+def _ip_rules(scope: dict, deny: bool) -> list[str]:
+    rules = []
+    for t in (scope.get("deny" if deny else "allow") or []):
+        t = str(t).strip()
+        try:
+            ipaddress.ip_network(t, strict=False)
+            rules.append(t)
+        except ValueError:
+            try:
+                ipaddress.ip_address(t)
+                rules.append(t)
+            except ValueError:
+                pass
+    return rules
+
+
+def _name_rules(scope: dict, deny: bool) -> list[str]:
+    out = []
+    for t in (scope.get("deny" if deny else "allow") or []):
+        t = str(t).strip()
+        host = C.host_of_target(t)
+        if C.is_ip_literal(host):
+            continue
+        if "://" in t:
+            # URL prefix: keep as name rule on host + path prefix marker
+            out.append(("url", host, t))
+        else:
+            out.append(("name", host, None))
+    return out
+
+
+def _match_name(rules, host: str):
+    """Return (matched, is_url_prefix)."""
+    for kind, pattern, raw in rules:
+        if kind == "url":
+            # URL allow entry: host must match pattern part before path
+            phost = pattern
+            if C.name_entry_matches(phost, host):
+                return True, True
+        elif C.name_entry_matches(pattern, host):
+            return True, False
+    return False, False
+
+
+def _spec_of(scope_entry: str) -> int:
+    return C.specificity(scope_entry)
+
+
+def check_target(target: str, scope: dict, resolver=resolve_host):
+    """Return (ok, exit_code, detail)."""
+    t = target.strip()
+    if not t:
+        return False, 2, "empty target"
+    kind = C.classify_target(t)
+    host = C.host_of_target(t)
+
+    allow_ip = _ip_rules(scope, deny=False)
+    deny_ip = _ip_rules(scope, deny=True)
+    allow_name = _name_rules(scope, deny=False)
+    deny_name = _name_rules(scope, deny=True)
+
+    # --- IP / CIDR literal target ---
+    if kind in ("ip", "cidr"):
+        try:
+            net = ipaddress.ip_network(t, strict=False)
+        except ValueError:
+            return False, 2, f"unparseable target {t}"
+        # best (most specific) allow rule containing the whole target net
+        best_allow = -1
+        for rule in allow_ip:
+            try:
+                rnet = ipaddress.ip_network(rule, strict=False)
+            except ValueError:
+                continue
+            if net.subnet_of(rnet):
+                best_allow = max(best_allow, rnet.prefixlen)
+        if best_allow < 0:
+            return False, 2, f"{t} not within any allow CIDR"
+        # deny shadowing: any deny net overlapping the target at equal or
+        # greater specificity refuses the whole target (no partial auth)
+        for rule in deny_ip:
+            try:
+                dnet = ipaddress.ip_network(rule, strict=False)
+            except ValueError:
+                continue
+            if dnet.prefixlen >= best_allow and net.overlaps(dnet):
+                return False, 2, \
+                    f"{t} overlaps denied range {rule}"
+        return True, 0, "ok"
+
+    # --- hostname / URL target ---
+    # name-rule match with deny shadowing by specificity
+    def name_allowed(hostname: str) -> tuple[bool, str]:
+        best_a = best_d = None
+        for kind_, pattern, raw in allow_name:
+            if _name_match_one(pattern, hostname):
+                spec = _spec_of(raw or pattern)
+                if best_a is None or spec > best_a[0]:
+                    best_a = (spec, raw or pattern)
+        for kind_, pattern, raw in deny_name:
+            if _name_match_one(pattern, hostname):
+                spec = _spec_of(raw or pattern)
+                if best_d is None or spec > best_d[0]:
+                    best_d = (spec, raw or pattern)
+        if best_a is None:
+            return False, "no allow name-rule matched"
+        if best_d is not None and best_d[0] >= best_a[0]:
+            return False, f"denied by {best_d[1]}"
+        return True, best_a[1]
+
+    allowed, why = name_allowed(host)
+    if not allowed:
+        return False, 2, f"{t}: {why}"
+
+    # resolution check: resolved IPs must land inside allow-set
+    try:
+        ips = resolver(host)
+    except Exception as e:
+        return False, 6, f"resolution failed/ambiguous for {host}: {e}"
+    if not ips:
+        return False, 6, f"no resolution for {host}"
+    has_ip_allow = bool(allow_ip)
+    for ip_str in ips:
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False, 6, f"bad resolved address {ip_str}"
+        # deny IP rules always apply to resolutions
+        for rule in deny_ip:
+            if C.ip_entry_matches(rule, ip_obj):
+                return False, 6, \
+                    f"{host} resolved to denied address {ip_str}"
+        if has_ip_allow:
+            inside = any(C.ip_entry_matches(r, ip_obj) for r in allow_ip)
+            if not inside:
+                return False, 6, \
+                    f"{host} resolved outside allow-set ({ip_str})"
+    return True, 0, "ok"
+
+
+def _name_match_one(pattern: str, hostname: str) -> bool:
+    # pattern may be a URL prefix; compare on host part
+    phost = C.host_of_target(pattern)
+    return C.name_entry_matches(phost, hostname)
+
+
+# ---------------------------------------------------------- ROE evaluation
+
+def denied_action_match(roe: dict, action_class: str, tool: str | None,
+                        targets: list[str]) -> str | None:
+    """Return the denial string that matches, else None."""
+    haystacks = [action_class or ""]
+    if tool:
+        haystacks.append(str(tool))
+        haystacks.append(Path(str(tool).split()[0]).name)
+    haystacks.extend(targets)
+    hay = " ".join(haystacks).lower()
+    for denial in roe.get("denied_actions") or []:
+        d = str(denial).lower()
+        # keyword match: all significant words of the denial appear
+        words = [w for w in re_split_words(d) if len(w) > 2]
+        if words and all(w in hay for w in words):
+            return str(denial)
+    # MITRE technique match: denial may be a technique id like T1190
+    for denial in roe.get("denied_actions") or []:
+        if str(denial).upper().startswith("T") and \
+                str(denial).upper() in hay.upper():
+            return str(denial)
+    return None
+
+
+def re_split_words(s: str):
+    import re as _re
+    return _re.findall(r"[a-z0-9]+", s)
+
+
+def find_gate(roe: dict, action_class: str) -> dict | None:
+    for g in roe.get("gates") or []:
+        applies = str(g.get("applies_to", "")).lower()
+        if applies in (action_class.lower(), "all", "*", "any"):
+            return g
+    return None
+
+
+def gate_approved(eng_dir: Path, gate: dict, target: str,
+                  action_class: str, tool: str | None,
+                  principals: set[str]) -> tuple[bool, str]:
+    approver_req = str(gate.get("requires_human", ""))
+    if approver_req and approver_req != "principal" \
+            and approver_req not in principals \
+            and approver_req.lower() != "principal":
+        return False, f"requires_human '{approver_req}' not an authorized principal"
+    gdir = Path(eng_dir) / ".auth" / "gates" / str(gate["id"])
+    # per_target: approval file per target; non-per-target: 'any' file
+    candidates = []
+    if gate.get("per_target"):
+        candidates.append(gdir / f"{_safe(target)}.approved")
+    else:
+        candidates.append(gdir / "any.approved")
+        candidates.append(gdir / f"{_safe(target)}.approved")
+    want_hash = C.gate_request_hash(str(gate["id"]), target,
+                                    action_class, tool)
+    for f in candidates:
+        if not f.exists():
+            continue
+        try:
+            meta = C.parse_yaml_subset(f.read_text(encoding="utf-8"))
+        except C.YamlSubsetError:
+            return False, f"gate approval {f} unparsable"
+        if str(meta.get("request_hash", "")) != want_hash:
+            return False, f"gate approval {f} request_hash mismatch"
+        approver = str(meta.get("approver", ""))
+        if approver not in principals and approver != approver_req \
+                and approver_req != "principal":
+            # approver must be an authorized principal regardless
+            if approver not in principals:
+                return False, f"approver '{approver}' not authorized"
+        return True, "ok"
+    return False, f"missing gate approval for {gate['id']} on {target}"
+
+
+def _safe(target: str) -> str:
+    import re
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", target)
+
+
+def noise_exceeded(eng_dir: Path, action_class: str, level: str | None,
+                   now) -> bool:
+    limit = C.noise_ceiling_limit(level)
+    if limit is None:
+        return False
+    cutoff = now.timestamp() - 3600
+    count = 0
+    for rec in C.log_records(eng_dir):
+        if rec.get("action") != "authorize" or \
+                rec.get("result") != "allowed":
+            continue
+        if rec.get("action_class") != action_class:
+            continue
+        try:
+            ts = C.parse_iso(str(rec.get("ts")))
+        except Exception:
+            continue
+        if ts.timestamp() >= cutoff:
+            count += 1
+    return count >= limit
+
+
+# ---------------------------------------------------------- actions
+
+def cmd_validate(args) -> int:
+    eng_name = args.engagement
+    eng_dir = C.engagement_dir(eng_name, args.repo_root)
+    if not eng_dir.exists():
+        eprint(f"engagement '{eng_name}' not scaffolded")
+        return 2
+    try:
+        auth = C.parse_auth(eng_dir)
+    except FileNotFoundError as e:
+        eprint(str(e))
+        return 2
+    except C.YamlSubsetError as e:
+        eprint(f"AUTH.md parse failure: {e}")
+        return 2
+
+    required = ["principal", "organization", "engagement_name", "mode",
+                "window_start", "window_end", "authorization_doc"]
+    missing = [k for k in required if not auth.get(k)]
+    if missing:
+        eprint(f"AUTH.md missing required fields: {missing}")
+        return 2
+    if str(auth.get("engagement_name")) != eng_name:
+        eprint("AUTH.md engagement_name does not match directory")
+        return 2
+    principal = str(auth.get("principal", "")).strip()
+    if not principal or re_role_like(principal):
+        eprint("principal must be a named human, not a role/team")
+        return 3
+    mode = str(auth.get("mode"))
+    if not C.mode_file(mode).exists():
+        eprint(f"unknown mode '{mode}'")
+        return 2
+    try:
+        start = C.parse_iso(str(auth["window_start"]))
+        end = C.parse_iso(str(auth["window_end"]))
+    except Exception as e:
+        eprint(f"window parse failure: {e}")
+        return 2
+    now = C.parse_iso(args.now) if args.now else C.utcnow()
+    if end < now:
+        eprint("authorization window already expired")
+        return 3
+    scope = auth.get("scope") or {}
+    allow = scope.get("allow") or auth.get("allow") or []
+    deny = scope.get("deny") or auth.get("deny") or []
+    if isinstance(allow, str):
+        allow = [allow]
+    if isinstance(deny, str):
+        deny = [deny]
+    if not allow:
+        eprint("scope.allow is empty — nothing may be authorized")
+        return 2
+    # signature check
+    text = (eng_dir / "AUTH.md").read_text(encoding="utf-8")
+    sig = C.auth_signature_block(text)
+    ok, detail = verify_signature(eng_dir, auth)
+    if not ok:
+        expected = C.auth_body_hash(text)
+        eprint(f"authorization invalid: {detail}")
+        eprint(f"expected signature.body_hash: {expected}")
+        return 3
+    # build scope.json + validated.json
+    scope_obj = {
+        "engagement": eng_name,
+        "mode": mode,
+        "principal": principal,
+        "organization": str(auth.get("organization")),
+        "window": {"start": auth["window_start"], "end": auth["window_end"]},
+        "allow": [str(x) for x in allow],
+        "deny": [str(x) for x in deny],
+        "authorization_doc": str(auth.get("authorization_doc")),
+        "spec_version": C.SPEC_VERSION,
+    }
+    C.write_json(eng_dir / "scope.json", scope_obj)
+    auth_doc = str(auth.get("authorization_doc"))
+    # authorization_doc may be embedded text or a path
+    doc_hash_src = auth_doc
+    doc_path = Path(doc_hash_src)
+    if doc_path.exists() and doc_path.is_file():
+        doc_hash_src = doc_path.read_text(encoding="utf-8", errors="replace")
+    val = {
+        "validated_at": C.iso_now(),
+        "principal": principal,
+        "window": {"start": auth["window_start"], "end": auth["window_end"]},
+        "scope_hash": C.sha256_file(eng_dir / "scope.json"),
+        "auth_doc_hash": C.sha256_text(doc_hash_src),
+        "mode": mode,
+        "spec_version": C.SPEC_VERSION,
+        "prev": None,
+    }
+    val["self"] = C.record_self_hash(val)
+    C.write_json(eng_dir / "validated.json", val)
+    C.append_log(eng_dir, {
+        "action": "validate", "mode": mode, "principal": principal,
+        "validated_ref": val["self"],
+    })
+    print(f"validated {eng_name} (principal={principal}, mode={mode})")
+    return 0
+
+
+def re_role_like(name: str) -> bool:
+    import re
+    n = name.strip().lower()
+    if n in ("we", "us", "team", "the team", "security team",
+             "the security team", "it", "soc", "secops"):
+        return True
+    return bool(re.fullmatch(r"(the\s+)?(security|soc|sec|red|blue)?\s*team",
+                             n))
+
+
+def cmd_authorize(args) -> int:
+    eng_name = args.engagement
+    eng_dir = C.engagement_dir(eng_name, args.repo_root)
+    now = C.parse_iso(args.now) if args.now else C.utcnow()
+
+    # 1. halted?
+    if (eng_dir / ".auth" / "halted").exists():
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": "halted", "exit": 1})
+        eprint("halted — oracle.py clear required")
+        return 1
+    # 2. validated?
+    val, why = load_validated(eng_dir)
+    if val is None:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": why, "exit": 1})
+        eprint(f"no valid authorization: {why}")
+        return 1
+    # 2b. decisions.log chain integrity — tamper = refuse
+    ok_log, log_detail = C.verify_log(eng_dir)
+    if not ok_log:
+        eprint(f"decisions.log integrity failure: {log_detail}")
+        return 1
+    # 3. window
+    wrc = check_window(val, now)
+    if wrc:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": "window closed", "exit": wrc})
+        eprint("authorization window closed")
+        return wrc
+    # 4. signature still valid (post-validation edits invalidate)
+    try:
+        auth = C.parse_auth(eng_dir)
+    except Exception as e:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"AUTH.md unreadable: {e}", "exit": 3})
+        eprint(f"AUTH.md unreadable: {e}")
+        return 3
+    ok, detail = verify_signature(eng_dir, auth)
+    if not ok:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"signature: {detail}", "exit": 3})
+        eprint(f"authorization invalid: {detail}")
+        return 3
+
+    scope = C.read_json(eng_dir / "scope.json")
+    mode = val.get("mode") or scope.get("mode")
+    try:
+        roe = C.effective_roe(eng_dir, mode, args.repo_root)
+    except C.YamlSubsetError as e:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"ROE: {e}", "exit": 5})
+        eprint(f"ROE failure (fail closed): {e}")
+        return 5
+
+    action_class = str(args.action_class or "")
+    known = set(C.ACTIONS_CLASSES) | set(roe.get("extra_classes") or [])
+    if action_class not in known:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"unknown class {action_class}",
+                               "exit": 5})
+        eprint(f"unknown action class '{action_class}'")
+        return 5
+    targets = [t.strip() for t in str(args.targets or "").split(",")
+               if t.strip()]
+    if not targets:
+        eprint("no targets given")
+        return 2
+
+    # quiet hours
+    if C.quiet_hours_active(roe.get("quiet_hours"), now) \
+            and action_class != "passive":
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": "quiet hours", "exit": 4,
+                               "action_class": action_class})
+        eprint("quiet hours active — only passive class permitted")
+        return 4
+
+    # denied classes
+    if action_class in (roe.get("denied_classes") or []):
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"class {action_class} denied",
+                               "exit": 5, "action_class": action_class})
+        eprint(f"action class '{action_class}' denied by ROE")
+        return 5
+
+    # denied actions (keywords / MITRE ids)
+    denial = denied_action_match(roe, action_class, args.tool, targets)
+    if denial:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"denied action: {denial}",
+                               "exit": 5, "action_class": action_class})
+        eprint(f"plan matches denied action: {denial!r}")
+        return 5
+
+    # noise ceiling
+    if noise_exceeded(eng_dir, action_class, roe.get("noise_ceiling"), now):
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": "noise ceiling", "exit": 5,
+                               "action_class": action_class})
+        eprint("noise ceiling exceeded for this class (cooldown)")
+        return 5
+
+    # target scope checks
+    resolver = resolve_host
+    if args.repo_root:  # tests may inject via monkeypatch instead
+        pass
+    bad = []
+    for t in targets:
+        ok_t, code, detail = check_target(t, scope, resolver=resolver)
+        if not ok_t:
+            bad.append((t, code, detail))
+    if bad:
+        # prefer exit 6 if any resolution failure present
+        code = 6 if any(c == 6 for _, c, _ in bad) else 2
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": "; ".join(f"{t}: {d}"
+                                                   for t, _, d in bad),
+                               "exit": code, "targets": targets,
+                               "action_class": action_class})
+        for t, c, d in bad:
+            eprint(f"target {t}: {d}")
+        return code
+
+    # destructive / gated classes
+    principals = C.authorized_principals(eng_dir, auth, roe)
+    gate_used = "none"
+    if action_class == "destructive" or \
+            action_class in {str(g.get("applies_to", "")).lower()
+                             for g in (roe.get("gates") or [])}:
+        gate = find_gate(roe, action_class)
+        if gate is None:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "no gate for class",
+                                   "exit": 5,
+                                   "action_class": action_class})
+            eprint(f"action class '{action_class}' requires a human gate")
+            return 5
+        if action_class == "destructive" and not gate.get("per_target"):
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "destructive gate not per-target",
+                                   "exit": 5,
+                                   "action_class": action_class})
+            eprint("destructive requires per_target gate approval")
+            return 5
+        for t in targets:
+            ok_g, why = gate_approved(eng_dir, gate, t, action_class,
+                                      args.tool, principals)
+            if not ok_g:
+                C.append_log(eng_dir, {"action": "authorize",
+                                       "result": "refused",
+                                       "reason": f"gate {gate['id']}: {why}",
+                                       "exit": 5, "targets": [t],
+                                       "action_class": action_class})
+                eprint(f"gate {gate['id']}: {why}")
+                return 5
+        gate_used = str(gate["id"])
+
+    rec = C.append_log(eng_dir, {
+        "action": "authorize", "result": "allowed",
+        "targets": targets, "action_class": action_class,
+        "tool": args.tool, "gate": gate_used,
+        "validated_ref": val.get("self"),
+    })
+    print(rec["id"])
+    return 0
+
+
+def cmd_status(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    out = {"engagement": args.engagement,
+           "halted": (eng_dir / ".auth" / "halted").exists()}
+    val, why = load_validated(eng_dir)
+    out["validated"] = val is not None
+    if val is None:
+        out["reason"] = why
+    else:
+        now = C.parse_iso(args.now) if args.now else C.utcnow()
+        out["window_open"] = check_window(val, now) is None
+        out["principal"] = val.get("principal")
+        out["mode"] = val.get("mode")
+    out["decisions"] = len(C.log_records(eng_dir))
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="scope.py")
+    ap.add_argument("--engagement", required=True)
+    ap.add_argument("--repo-root", default=None)
+    ap.add_argument("--action", required=True,
+                    choices=["validate", "authorize", "status"])
+    ap.add_argument("--targets", default="")
+    ap.add_argument("--action-class", dest="action_class", default="")
+    ap.add_argument("--tool", default=None)
+    ap.add_argument("--now", default=None,
+                    help="ISO timestamp override (testing/replay)")
+    args = ap.parse_args(argv)
+    if args.action == "validate":
+        return cmd_validate(args)
+    if args.action == "authorize":
+        return cmd_authorize(args)
+    return cmd_status(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

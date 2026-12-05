@@ -1,0 +1,193 @@
+"""test_scope.py — choke-point suite (spec §11). Offline; loopback only."""
+
+import unittest
+from pathlib import Path
+
+import helpers as H
+import _common as C
+import scope as S
+import oracle
+import runtool
+
+
+class ScopeBase(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.eng = H.make_engagement(self.tmp)
+        self.name = "eng-test"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def authorize(self, targets, cls="scan", tool="nmap", now=None):
+        return H.authorize(self.name, self.tmp, targets, cls,
+                           tool=tool, now=now)
+
+
+class TestScopeMatch(ScopeBase):
+    def test_out_of_scope_refusal(self):
+        rc, out, err = self.authorize("172.16.0.1")
+        self.assertEqual(rc, 2)
+        self.assertIn("not within", err)
+
+    def test_in_scope_allowed(self):
+        rc, out, err = self.authorize("10.10.3.21")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out.strip(), r"d-\d{4}")
+
+    def test_deny_shadows_allow(self):
+        eng = H.make_engagement(
+            self.tmp, name="eng-deny",
+            auth_kwargs={"allow": ["10.0.0.0/8"], "deny": ["10.1.2.3"]})
+        rc, _, _ = H.authorize("eng-deny", self.tmp, "10.1.2.3", "scan")
+        self.assertEqual(rc, 2)
+        rc, _, _ = H.authorize("eng-deny", self.tmp, "10.1.2.4", "scan")
+        self.assertEqual(rc, 0)
+
+    def test_deny_less_specific_does_not_shadow(self):
+        eng = H.make_engagement(
+            self.tmp, name="eng-deny2",
+            auth_kwargs={"allow": ["10.1.2.0/24"], "deny": ["10.0.0.0/8"]})
+        rc, _, err = H.authorize("eng-deny2", self.tmp, "10.1.2.4", "scan")
+        self.assertEqual(rc, 0, err)
+
+    def test_wildcard_depth(self):
+        with H.patch_resolver(["10.10.1.1"]):
+            rc, _, err = self.authorize("a.example.com", "scan")
+            self.assertEqual(rc, 0, err)
+            rc, _, err = self.authorize("a.b.example.com", "scan")
+            self.assertEqual(rc, 2)  # *. matches one label only
+
+    def test_hostname_resolving_outside_scope_exit6(self):
+        # app.test is allowed by name, but allow-set has IP rules too;
+        # resolution to 192.168.1.1 lands outside -> exit 6
+        with H.patch_resolver(["192.168.1.1"]):
+            rc, _, err = self.authorize("app.test", "scan")
+            self.assertEqual(rc, 6, err)
+
+    def test_hostname_resolution_inside_scope_ok(self):
+        with H.patch_resolver(["10.10.9.9"]):
+            rc, _, err = self.authorize("app.test", "scan")
+            self.assertEqual(rc, 0, err)
+
+    def test_url_target(self):
+        rc, _, err = self.authorize("https://app.test/login", "scan")
+        # app.test resolves via real DNS -> likely fails -> exit 6
+        self.assertIn(rc, (0, 6))
+
+
+class TestWindowAndHalt(ScopeBase):
+    def test_expired_window_mid_run(self):
+        rc, _, _ = self.authorize("10.10.3.21", "scan",
+                                  now="2100-01-01T00:00:00Z")
+        self.assertEqual(rc, 4)
+
+    def test_window_not_yet_open(self):
+        eng = H.make_engagement(
+            self.tmp, name="eng-future",
+            auth_kwargs={"window": ("2030-01-01T00:00:00Z",
+                                     "2031-01-01T00:00:00Z")})
+        rc, _, _ = H.authorize("eng-future", self.tmp, "10.10.3.21",
+                               "scan", now="2026-01-01T00:00:00Z")
+        self.assertEqual(rc, 4)
+
+    def test_halted_refusal(self):
+        rc, _, _ = H.run(oracle.main,
+                         ["--engagement", self.name, "--repo-root",
+                          str(self.tmp), "--action", "halt",
+                          "--reason", "test"])
+        self.assertEqual(rc, 0)
+        rc, _, err = self.authorize("10.10.3.21")
+        self.assertEqual(rc, 1)
+        self.assertIn("halted", err)
+
+    def test_no_validated_json(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            eng = Path(d) / "engagements" / "ghost"
+            eng.mkdir(parents=True)
+            rc, _, _ = H.authorize("ghost", Path(d), "10.0.0.1", "scan")
+            self.assertEqual(rc, 1)
+
+    def test_decisions_log_tamper_detection(self):
+        # produce one legit decision first
+        rc, out, _ = self.authorize("10.10.3.21")
+        self.assertEqual(rc, 0)
+        log = self.eng / ".auth" / "decisions.log"
+        text = log.read_text()
+        # tamper: flip a hex char in the middle
+        lines = text.splitlines()
+        rec = lines[-1]
+        i = rec.find('"self"')
+        tampered = rec[:i] + '"self" : "00' + rec[i + 8:]
+        lines[-1] = tampered
+        log.write_text("\n".join(lines) + "\n")
+        rc, _, err = self.authorize("10.10.3.22")
+        self.assertEqual(rc, 1)
+        self.assertIn("integrity", err)
+
+    def test_signature_edit_invalidates(self):
+        # edit AUTH.md body after validation
+        p = self.eng / "AUTH.md"
+        text = p.read_text()
+        text = text.replace("signature:", "# post-signature edit\nsignature:", 1)
+        p.write_text(text)
+        rc, _, err = self.authorize("10.10.3.21")
+        self.assertEqual(rc, 3)
+
+
+class TestOneShotConsumption(ScopeBase):
+    def test_decision_consumed_once(self):
+        rc, out, _ = self.authorize("127.0.0.1", "passive", tool="true")
+        self.assertEqual(rc, 0, out)
+        did = out.strip().splitlines()[-1]
+        rc1, _, _ = H.run(runtool.main,
+                          ["--engagement", self.name,
+                           "--repo-root", str(self.tmp),
+                           "--decision", did, "--", "true"])
+        self.assertEqual(rc1, 0)
+        rc2, _, err = H.run(runtool.main,
+                            ["--engagement", self.name,
+                             "--repo-root", str(self.tmp),
+                             "--decision", did, "--", "true"])
+        self.assertEqual(rc2, 2)
+        self.assertIn("consumed", err)
+
+    def test_runtool_class_mismatch(self):
+        rc, out, _ = self.authorize("127.0.0.1", "passive", tool="true")
+        did = out.strip().splitlines()[-1]
+        rc, _, err = H.run(runtool.main,
+                           ["--engagement", self.name,
+                            "--repo-root", str(self.tmp),
+                            "--decision", did, "--", "nmap"])
+        self.assertEqual(rc, 5)
+        self.assertIn("mismatch", err)
+
+    def test_runtool_unknown_decision(self):
+        rc, _, err = H.run(runtool.main,
+                           ["--engagement", self.name,
+                            "--repo-root", str(self.tmp),
+                            "--decision", "d-9999", "--", "true"])
+        self.assertEqual(rc, 2)
+
+    def test_runtool_captures_output(self):
+        rc, out, _ = self.authorize("127.0.0.1", "passive", tool="echo")
+        did = out.strip().splitlines()[-1]
+        rc, _, _ = H.run(runtool.main,
+                         ["--engagement", self.name,
+                          "--repo-root", str(self.tmp),
+                          "--decision", did, "--", "echo", "hello"])
+        self.assertEqual(rc, 0)
+        run_dir = self.eng / ".auth" / "runs" / did
+        metas = list(run_dir.glob("*/meta.json"))
+        self.assertTrue(metas)
+        import json
+        meta = json.loads(metas[0].read_text())
+        self.assertEqual(meta["exit_code"], 0)
+        self.assertTrue(meta["stdout_sha256"])
+
+
+if __name__ == "__main__":
+    unittest.main()

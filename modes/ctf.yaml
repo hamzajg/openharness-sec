@@ -1,0 +1,6 @@
+mode: ctf
+phases: [recon, exploit, postex, report]
+report_profile: ctf
+additional_roe:
+  denied_actions: []
+library_defaults: [T-EXE-*, T-PRV-*]

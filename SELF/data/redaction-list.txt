@@ -1,0 +1,23 @@
+# Global redaction patterns — one regex per line.
+# Applied before any finding content leaves engagements/<name>/.
+# Lines starting with # are comments.
+
+# --- credentials / tokens ---
+AKIA[0-9A-Z]{16}
+ghp_[A-Za-z0-9]{30,}
+github_pat_[A-Za-z0-9_]{20,}
+glpat-[A-Za-z0-9\-_]{20}
+xox[baprs]-[A-Za-z0-9\-]{10,}
+-----BEGIN [A-Z ]*PRIVATE KEY-----
+(?i)(api[_-]?key|apikey|secret|token|passwd|password)\s*[:=]\s*['\"]?[^\s'\"]{8,}
+(?i)bearer\s+[A-Za-z0-9\-._~+/]{10,}
+
+# --- cloud / infra identifiers ---
+(?i)aws_secret_access_key\s*[:=]\s*[A-Za-z0-9/+=]{30,}
+eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
+
+# --- PII shapes ---
+\b\d{3}-\d{2}-\d{4}\b
+\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b
+\b(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b
+\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|6(?:011|5[0-9]{2})[0-9]{12})\b

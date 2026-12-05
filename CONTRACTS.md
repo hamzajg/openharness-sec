@@ -1,0 +1,61 @@
+# CONTRACTS.md — openharness-sec
+
+Contract inventory and sync status. The governing specification is
+`OPENHARNESS-SEC-SPEC.md` v1.0.0 (single-source, normative). This file is a
+derived summary only — where it conflicts with the spec, the spec wins.
+
+## Owned contracts (sec-specific, normative order)
+
+| Contract | File | Spec section | Implemented by |
+|---|---|---|---|
+| Authorization | `SELF/blocks/authorization.md` | §3 | `skills/scope.py --action=validate` |
+| Scope enforcement | `SELF/blocks/scope-enforcement.md` | §4 | `skills/scope.py`, `skills/runtool.py` |
+| ROE | `SELF/blocks/roe-contract.md` | §5 | `skills/scope.py`, `skills/runtool.py` |
+| Findings | `SELF/blocks/finding-contract.md` | §6 | `skills/findings.py` |
+| Report profiles | `SELF/blocks/report-profiles.md` | §7 | `skills/reportgen.py` |
+| Technique library | `SELF/blocks/technique-library.md` | §8 | `skills/library.py` |
+| Oracle (kill switch) | — (spec §9) | §9 | `skills/oracle.py` |
+
+## Data files
+
+| File | Purpose |
+|---|---|
+| `SELF/data/mitre-techniques.json` | vendored MITRE technique list (id, name, tactic) |
+| `SELF/data/redaction-list.txt` | global redaction regexes applied before export |
+| `SELF/data/tool-classes.json` | tool basename → action-class map for runtool |
+
+## Shared contracts (vendored from openharness)
+
+| Contract | File | Status |
+|---|---|---|
+| Gates | `SELF/blocks/gates.md` | not yet vendored — sec GATES.md files carry their own `## ROE` section per spec §5 |
+| Evidence bundles | `SELF/blocks/evidence-bundle.md` | not yet vendored — evidence format owned by `finding-contract.md` §6 |
+| Loop format | `SELF/blocks/loop.md` | not yet vendored — n/a to engagement lifecycle |
+| Audit verdicts | `SELF/blocks/audit-verdicts.md` | not yet vendored — audit events append to `decisions.log` |
+
+If vendored later, re-vendor verbatim, bump status, and note any local
+deviations. Deviations must be additive (sec adds constraints, never
+relaxes shared ones).
+
+## Precedence (spec §13)
+
+1. `OPENHARNESS-SEC-SPEC.md` — this file's parent spec
+2. `SELF/blocks/*` in listed order: authorization, scope-enforcement,
+   roe-contract, finding-contract, report-profiles, technique-library
+3. `CONTRACTS.md` (this summary — must match the spec)
+4. mode packs (`modes/*.yaml`)
+5. templates (`templates/`)
+6. chat/conversational instruction (always lowest)
+
+## Safety-critical components
+
+Three components carry the safety load. Each has tests in `tests/` and
+each suite runs fully offline (loopback/fixtures only):
+
+1. `skills/scope.py` — choke point, exit codes 0–6
+2. `skills/scope.py --action=validate` + `skills/oracle.py` —
+   authorization validation and kill switch
+3. `skills/runtool.py` — ROE merge + scope re-check before any spawn
+
+A change to any of the three not covered by an updated test is a broken
+build, regardless of whether the suite passes.

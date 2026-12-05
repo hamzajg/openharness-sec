@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""reportgen.py — compile reports from disk state (OPENHARNESS-SEC-SPEC §7).
+
+  reportgen.py --engagement <name> [--mode MODE] [--platform PLATFORM] \
+      [--narrative FILE] [--repo-root PATH]
+
+Compilation, not authorship: every factual claim traces to a finding id
+(F-NNN) or decision id (d-NNNN). Designated narrative sections
+(Executive summary, Narrative) come from --narrative and are
+citation-checked; untraceable claims are hard build failures.
+
+Deterministic: no timestamps in the document body; rebuilding an
+unchanged engagement produces a hash-identical file. Timestamps live
+only in report/manifest.yaml.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _common as C  # noqa: E402
+import findings as F  # noqa: E402
+import scope as S  # noqa: E402
+
+SEV_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3,
+             "informational": 4}
+CITE_RE = re.compile(r"\b(F-\d{3}|d-\d{4})\b")
+MODES = ["assessment", "redteam", "blueteam", "bounty", "ctf"]
+
+
+def eprint(m):
+    print(m, file=sys.stderr)
+
+
+def load_findings(eng_dir: Path):
+    """Return list of (fdir, meta, state) for reportable findings."""
+    out = []
+    froot = F.findings_root(eng_dir)
+    if not froot.is_dir():
+        return out
+    for fdir in sorted(froot.iterdir()):
+        if not fdir.is_dir() or fdir.name == "_quarantine":
+            continue
+        state = F.read_state(fdir)
+        meta = F.load_meta(fdir)
+        if state in ("verified", "reported"):
+            out.append((fdir, meta, state))
+    out.sort(key=lambda x: (SEV_ORDER.get(str(x[1].get("severity")), 9),
+                            x[0].name))
+    return out
+
+
+def finding_section(fdir: Path, meta: dict) -> str:
+    body_path = fdir / "finding.md"
+    body = body_path.read_text(encoding="utf-8") \
+        if body_path.exists() else "_(no finding.md)_"
+    sev = meta.get("severity", "?")
+    lines = [f"### {fdir.name} [{meta.get('type','vul')}/{sev}]", ""]
+    # redact before inclusion
+    lines.append(C.redact_text(body.strip()))
+    cvss = fdir / "cvss.json"
+    if cvss.exists():
+        try:
+            snaps = C.read_json(cvss).get("snapshots") or []
+            if snaps:
+                s = snaps[-1]
+                lines += ["", f"**CVSS:** `{s.get('vector','')}`"
+                          + (f" (score {s.get('score')})"
+                             if s.get("score") is not None else "")]
+        except Exception:
+            pass
+    if meta.get("requested_rating"):
+        lines += ["", f"**Requested rating:** `{meta['requested_rating']}` "
+                  "(a request, not a verdict)"]
+    ev = F.evidence_entries(fdir)
+    if ev:
+        lines += ["", "**Evidence:**"]
+        for e in ev:
+            lines.append(f"- {e.get('_id','?')} — decision "
+                         f"`{e.get('decision_id','?')}`, tool "
+                         f"`{e.get('tool','?')}`, sha256 "
+                         f"`{str(e.get('sha256',''))[:16]}…`")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def exec_summary(findings, validated) -> str:
+    counts = {}
+    for _, meta, _ in findings:
+        sev = str(meta.get("severity", "informational"))
+        counts[sev] = counts.get(sev, 0) + 1
+    lines = ["| Severity | Count |", "|---|---|"]
+    for sev in SEV_ORDER:
+        if counts.get(sev):
+            lines.append(f"| {sev} | {counts[sev]} |")
+    lines += ["",
+              f"Engagement `{validated.get('principal','?')}` / "
+              f"`{validated.get('mode','?')}` — "
+              f"{len(findings)} reported finding(s)."]
+    top = findings[0][0].name if findings else "none"
+    lines.append(f"Highest-severity finding: `{top}`.")
+    return "\n".join(lines)
+
+
+def not_tested_section(roe: dict, mode: str) -> str:
+    denied = roe.get("denied_classes") or []
+    actions = roe.get("denied_actions") or []
+    lines = [
+        "The following was explicitly out of scope or denied by ROE and "
+        "was NOT tested:",
+        "",
+    ]
+    if denied:
+        lines.append(f"- Denied action classes: {', '.join(denied)}")
+    if actions:
+        lines.append(f"- Denied actions: {', '.join(actions)}")
+    if roe.get("quiet_hours"):
+        lines.append(f"- Quiet hours enforced: {roe['quiet_hours']} "
+                     "(active classes refused during window)")
+    lines += [
+        "",
+        "Anything not evidenced by a reported finding should be treated "
+        "as untested, not as clean.",
+    ]
+    return "\n".join(lines)
+
+
+def appendix(eng_dir: Path, decisions_digest: str) -> str:
+    lines = ["## Appendix", "",
+             f"- decisions.log sha256: `{decisions_digest}`",
+             "- Evidence index:"]
+    froot = F.findings_root(eng_dir)
+    any_ev = False
+    if froot.is_dir():
+        for fdir in sorted(froot.iterdir()):
+            if not fdir.is_dir() or fdir.name == "_quarantine":
+                continue
+            for e in F.evidence_entries(fdir):
+                any_ev = True
+                lines.append(f"  - {fdir.name}/{e.get('_id','?')} "
+                             f"decision `{e.get('decision_id','?')}` "
+                             f"sha256 `{str(e.get('sha256',''))[:16]}…`")
+    if not any_ev:
+        lines.append("  - (no machine-attached evidence)")
+    return "\n".join(lines)
+
+
+def check_narrative_citations(text: str, source: str) -> None:
+    """Every non-empty, non-heading narrative line must cite F-NNN or
+    d-NNNN. Raises ValueError on untraceable claims."""
+    for i, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if not CITE_RE.search(s):
+            raise ValueError(
+                f"{source}:{i}: narrative claim lacks F-NNN/d-NNNN "
+                f"citation: {s[:80]!r}")
+
+
+def render_mode(mode: str, ctx: dict) -> str:
+    f = ctx["findings_md"]
+    es = ctx["exec_summary"]
+    scope_r = ctx["scope_recap"]
+    meth = ctx["methodology"]
+    nt = ctx["not_tested"]
+    road = ctx["roadmap"]
+    app = ctx["appendix"]
+    narrative = ctx.get("narrative", "")
+    if mode == "assessment":
+        return f"""# Security Assessment Report
+
+## Executive summary
+
+{es}
+
+{narrative}
+
+## Scope & authorization
+
+{scope_r}
+
+## Methodology
+
+{meth}
+
+## Findings
+
+{f if f else "_(no reported findings)_"}
+
+## What was NOT tested
+
+{nt}
+
+## Remediation roadmap
+
+{road}
+
+{app}
+"""
+    if mode == "redteam":
+        return f"""# Red Team Report
+
+## Executive summary
+
+{es}
+
+## Scope & authorization
+
+{scope_r}
+
+## Attack narrative
+
+{narrative or "_(no narrative provided)_"}
+
+## Objectives vs achieved
+
+{ctx.get('objectives', '_(not provided)_')}
+
+## Findings
+
+{f if f else "_(no reported findings)_"}
+
+## Detection opportunities
+
+{ctx.get('detections', '_(see per-finding Detection sections)_')}
+
+## What was NOT tested
+
+{nt}
+
+{app}
+"""
+    if mode == "blueteam":
+        return f"""# Blue Team Validation Report
+
+## Executive summary
+
+{es}
+
+## Scope & authorization
+
+{scope_r}
+
+## Controls tested
+
+{ctx.get('controls', '_(see findings)_')}
+
+## Gaps
+
+{f if f else "_(no reported findings)_"}
+
+## Detection-engineering recommendations
+
+{ctx.get('detections', '_(see per-finding Detection sections)_')}
+
+## Telemetry coverage map
+
+{ctx.get('telemetry', '_(see blue/ inputs)_')}
+
+## What was NOT tested
+
+{nt}
+
+{app}
+"""
+    if mode == "bounty":
+        return f"""# Bug Bounty Submission
+
+{f if f else "_(no reported findings)_"}
+
+## What was NOT tested
+
+{nt}
+"""
+    if mode == "ctf":
+        return f"""# CTF Report
+
+## Executive summary
+
+{es}
+
+{narrative}
+
+## Flag / artifact chain
+
+{ctx.get('flagchain', '_(see findings)_')}
+
+## Findings
+
+{f if f else "_(no reported findings)_"}
+
+{app}
+"""
+    raise ValueError(f"unknown mode {mode}")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="reportgen.py")
+    ap.add_argument("--engagement", required=True)
+    ap.add_argument("--repo-root", default=None)
+    ap.add_argument("--mode", default=None)
+    ap.add_argument("--platform", default=None)
+    ap.add_argument("--narrative", default=None)
+    args = ap.parse_args(argv)
+
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    if not eng_dir.is_dir():
+        eprint(f"no such engagement {args.engagement}")
+        return 2
+    # REPORT phase is permitted while halted — packaging is safe.
+    try:
+        val = C.read_json(eng_dir / "validated.json")
+    except Exception:
+        eprint("no validated.json — cannot compile scope recap")
+        return 1
+    mode = args.mode or str(val.get("mode", "assessment"))
+    if mode not in MODES:
+        eprint(f"unknown mode {mode}")
+        return 2
+    if mode == "bounty" and not args.platform:
+        eprint("bounty mode requires --platform")
+        return 2
+
+    # decisions.log integrity — a tampered log blocks the build
+    ok, detail = C.verify_log(eng_dir)
+    if not ok:
+        eprint(f"decisions.log integrity failure: {detail}")
+        return 1
+    decisions_digest = C.sha256_file(C.log_path(eng_dir)) \
+        if C.log_path(eng_dir).exists() else C.sha256_text("")
+
+    scope_obj = C.read_json(eng_dir / "scope.json") \
+        if (eng_dir / "scope.json").exists() else {}
+    try:
+        roe = C.effective_roe(eng_dir, mode, args.repo_root)
+    except C.YamlSubsetError:
+        roe = {}
+
+    # promote verified -> reported, then collect
+    findings = load_findings(eng_dir)
+    promoted = []
+    for fdir, meta, state in findings:
+        if state == "verified":
+            if F.mark_reported(eng_dir, fdir.name):
+                promoted.append(fdir.name)
+    findings = load_findings(eng_dir)
+
+    # narrative citation check
+    narrative = ""
+    if args.narrative:
+        npath = Path(args.narrative)
+        if not npath.is_file():
+            eprint(f"no narrative file {npath}")
+            return 2
+        ntext = npath.read_text(encoding="utf-8")
+        try:
+            check_narrative_citations(ntext, str(npath))
+        except ValueError as e:
+            eprint(f"untraceable claim: {e}")
+            return 1
+        narrative = ntext.strip()
+
+    findings_md = "\n".join(finding_section(d, m) for d, m, _ in findings)
+    scope_recap = (
+        f"- Principal: `{val.get('principal','?')}` "
+        f"({val.get('mode','?')} mode)\n"
+        f"- Window: `{(val.get('window') or {}).get('start','?')}` → "
+        f"`{(val.get('window') or {}).get('end','?')}`\n"
+        f"- Allow: {', '.join(f'`{t}`' for t in (scope_obj.get('allow') or []))}\n"
+        f"- Deny: {', '.join(f'`{t}`' for t in (scope_obj.get('deny') or [])) or '_(none)_'}\n"
+        f"- spec_version: `{val.get('spec_version','?')}`"
+    )
+    methodology = (
+        "Authorized testing per AUTH.md and GATES.md ROE. Every tool "
+        "invocation passed the scope.py choke point and is recorded in "
+        "decisions.log with a decision id."
+    )
+    roadmap = (
+        "### 30 days\n- Triage and patch critical/high findings\n\n"
+        "### 60 days\n- Address medium findings; tune detections\n\n"
+        "### 90 days\n- Low/informational backlog; ROE review"
+    )
+    ctx = {
+        "findings_md": findings_md,
+        "exec_summary": exec_summary(findings, val),
+        "scope_recap": scope_recap,
+        "methodology": methodology,
+        "not_tested": not_tested_section(roe, mode),
+        "roadmap": roadmap,
+        "appendix": appendix(eng_dir, decisions_digest),
+        "narrative": narrative,
+    }
+    doc = render_mode(mode, ctx)
+
+    # bounty: wrap per-finding in platform template if present
+    if mode == "bounty":
+        btpl = C.template_file("bounty", f"{args.platform}.md")
+        if btpl.exists():
+            wrap = btpl.read_text(encoding="utf-8")
+            doc = wrap.replace("{{report}}", doc) \
+                .replace("{{platform}}", args.platform)
+
+    # redaction + preflight on the whole document
+    redacted = C.redact_text(doc)
+    residuals = C.secret_residuals(redacted)
+    if residuals:
+        eprint(f"redaction preflight FAILED — {len(residuals)} "
+              "high-confidence secret pattern(s) remain; export refused")
+        return 5
+
+    report_dir = eng_dir / "report"
+    report_dir.mkdir(exist_ok=True)
+    out_name = f"report-{mode}" + (f"-{args.platform}" if args.platform else "") \
+        + ".md"
+    out_path = report_dir / out_name
+    C.atomic_write(out_path, redacted)
+    out_hash = C.sha256_file(out_path)
+
+    manifest = {
+        "build_ts": C.iso_now(),
+        "engagement": args.engagement,
+        "mode": mode,
+        "spec_version": C.SPEC_VERSION,
+        "findings": [{"id": d.name, "state": "reported",
+                      "state_sha256": F.state_hash(d)}
+                     for d, _, _ in findings],
+        "promoted": promoted,
+        "decisions_log_sha256": decisions_digest,
+        "redaction_preflight": "pass",
+        "output": out_name,
+        "output_sha256": out_hash,
+    }
+    C.write_yaml_file(report_dir / "manifest.yaml", manifest)
+    print(f"compiled {out_path} ({len(findings)} findings, "
+          f"{len(promoted)} promoted)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

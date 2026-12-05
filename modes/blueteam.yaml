@@ -1,0 +1,6 @@
+mode: blueteam
+phases: [control-review, telemetry-map, validation, detection-gap, report]
+report_profile: blueteam
+additional_roe:
+  denied_actions: [exfiltration of real data, destructive testing without gate]
+library_defaults: [T-DET-*]
