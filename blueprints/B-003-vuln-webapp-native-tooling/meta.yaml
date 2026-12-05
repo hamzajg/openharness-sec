@@ -1,0 +1,11 @@
+id: B-003
+slug: vuln-webapp-native-tooling
+archetype: vuln-webapp
+mode: assessment
+mitre: [T1078.001, T1082, T1110, T1189, T1190, T1213, T1550.001, T1552.001, T1592, T1595.003]
+created: "2026-12-05T17:48:06Z"
+source_repo_hash: 1dade4dd676327bb4d60aeb025f49e3832f619574e6e7119de4237195cdeede6
+reuse_count: 0
+prev: ceda850d86af509250a54e9a344de66a212c0bbd1dbff7e29543702aa50bcfc2
+sealed_at: "2026-12-05T17:48:32Z"
+self: 4490ca07f32f2c66748c7eada586e5f090ffd4de24c937ab52e6b3e9cb1faab1
