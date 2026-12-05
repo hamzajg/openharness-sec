@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.5.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.6.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -32,6 +32,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   mirrors the parent openharness/web stack. `skills/serve.py` is the
   stdlib-only backend (GET `/api/*`, binds 127.0.0.1:7338, serves
   `web/dist` when built). Read-only — never writes engagement state.
+  `/api/events` is an SSE stream of engagement snapshots on artifact
+  changes; `/api/evidence` serves capped evidence file text.
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
   GATES.md, SCENARIOS.md, scope.json, validated.json, `.auth/`,

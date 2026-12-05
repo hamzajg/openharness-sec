@@ -70,7 +70,7 @@ Everything else in this toolkit exists to serve that principle:
 │ └── report/ # report skeletons per mode
 ├── modes/ # mode packs (assessment, redteam, bounty, ctf, blueteam)
 ├── tradecraft/ # egress configs + evasion catalog
-├── playbooks/ # phased methodologies (recon-osint.md)
+├── playbooks/ # phased methodologies (recon-osint, privesc-postex, ad-tradecraft)
 ├── techniques/ # toolkit-local technique library (T--/)
 ├── blueprints/ # B-NNN engagement-pattern entries + manifest
 ├── web/ # observer dashboard (Vite + React + TS + Tailwind)
@@ -180,8 +180,11 @@ python skills/runtool.py --engagement acme-pt-2025 \
 Manual `proxychains4`/`torsocks` in argv is refused — runtool owns the
 wrapper so the executed path is exactly what was authorized. See
 `tradecraft/egress.md` (setup + per-tool compatibility) and
-`tradecraft/evasion.md` (tactics catalog). Recon methodology:
-`playbooks/recon-osint.md`.
+`tradecraft/evasion.md` (tactics catalog). Playbooks:
+`playbooks/recon-osint.md` (IppSec-style phased recon),
+`playbooks/privesc-postex.md` (foothold → privesc → lateral, ROE/gate
+mapping), `playbooks/ad-tradecraft.md` (BloodHound paths, roasting,
+delegation, tier-0 proof).
 
 5. Record findings
 python skills/findings.py --engagement acme-pt-2025 --new \
@@ -243,11 +246,14 @@ python skills/serve.py            # http://127.0.0.1:7338
 cd web && npm install && npm run dev   # vite dev server, proxies /api
 ```
 
-Pages: Overview, Engagements (scope/decisions/scenarios/report),
-Findings (markdown + evidence chains + CVSS), Library (per-repo +
-toolkit techniques), Blueprints (list + keyword suggest). The
-observer never writes engagement state and never authorizes — every
-mutating action still goes through the skills.
+Pages: Overview, Engagements (scope/decisions/scenarios/report —
+live via `/api/events` SSE whenever decisions.log, SCENARIOS.md,
+finding states or the halt flag change on disk), Findings (markdown
++ evidence chains + CVSS + per-file evidence viewer via
+`/api/evidence`), Library (per-repo + toolkit techniques), Blueprints
+(list + keyword suggest). The observer never writes engagement
+state and never authorizes — every mutating action still goes
+through the skills.
 
 Kill switch
 Immediate halt of all target-touching activity:

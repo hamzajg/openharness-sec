@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, Decision, Engagement, Report, ScenarioItem } from '../api'
 import Markdown from '../components/Markdown'
@@ -8,6 +8,7 @@ import {
   EmptyState,
   ErrorNote,
   ListCard,
+  LiveBadge,
   Loading,
   SectionTitle,
   StatCard,
@@ -30,11 +31,10 @@ function EngagementDetail({ repo, name }: { repo: string; name: string }) {
   const [report, setReport] = useState<Report | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [live, setLive] = useState(false)
 
-  useEffect(() => {
-    setLoaded(false)
-    setErr(null)
-    Promise.all([
+  const load = useCallback(() => {
+    return Promise.all([
       api.engagement(repo, name),
       api.scenarios(repo, name).catch(() => null),
       api.decisions(repo, name, 100).catch(() => null),
@@ -47,8 +47,23 @@ function EngagementDetail({ repo, name }: { repo: string; name: string }) {
         setReport(r)
       })
       .catch((e) => setErr(e?.message || 'Failed to load engagement'))
-      .finally(() => setLoaded(true))
   }, [repo, name])
+
+  useEffect(() => {
+    setLoaded(false)
+    setErr(null)
+    load().finally(() => setLoaded(true))
+  }, [load])
+
+  // Live updates: server-sent events fire whenever decisions.log,
+  // SCENARIOS.md, finding states or the halt flag change on disk.
+  useEffect(() => {
+    const es = new EventSource(api.eventsUrl(repo, name))
+    es.addEventListener('update', () => load())
+    es.onopen = () => setLive(true)
+    es.onerror = () => setLive(false)
+    return () => es.close()
+  }, [repo, name, load])
 
   if (err) return <ErrorNote>{err}</ErrorNote>
   if (!loaded || !eng) return <Loading label="Loading engagement…" />
@@ -64,6 +79,7 @@ function EngagementDetail({ repo, name }: { repo: string; name: string }) {
         </Badge>
         {eng.halted && <Badge tone="danger">halted</Badge>}
         <Badge tone="neutral" mono>spec {eng.spec_version || '?'}</Badge>
+        <LiveBadge live={live} />
         <span className="text-xs text-ink-mute">
           principal {eng.principal || '—'} · window {fmtTs(eng.window_start)} → {fmtTs(eng.window_end)}
         </span>

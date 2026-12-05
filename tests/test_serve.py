@@ -141,6 +141,38 @@ class ServeTests(unittest.TestCase):
         code, _ = self.get("/api/nope")
         self.assertEqual(code, 404)
 
+    def test_evidence_file(self):
+        code, d = self.get(
+            "/api/evidence?repo=labrepo&name=eng-serve"
+            "&id=F-001-vuln-demo&eid=E-001&file=stdout.txt")
+        self.assertEqual(code, 200)
+        self.assertEqual(d["text"], "output\n")
+        self.assertFalse(d["truncated"])
+
+    def test_evidence_rejects_bad_refs(self):
+        for path in (
+            "/api/evidence?repo=labrepo&name=eng-serve"
+            "&id=F-001-vuln-demo&eid=E-001&file=..%2Fmeta.yaml",
+            "/api/evidence?repo=labrepo&name=eng-serve"
+            "&id=F-001-vuln-demo&eid=E-999&file=stdout.txt",
+            "/api/evidence?repo=labrepo&name=eng-serve"
+            "&id=F-001-vuln-demo&eid=E-001&file=missing.txt",
+        ):
+            code, _ = self.get(path)
+            self.assertEqual(code, 404, path)
+
+    def test_events_stream(self):
+        url = (f"http://127.0.0.1:{self.port}"
+               "/api/events?repo=labrepo&name=eng-serve")
+        with urllib.request.urlopen(url, timeout=5) as r:
+            self.assertEqual(r.status, 200)
+            self.assertIn("text/event-stream",
+                          r.headers.get("Content-Type", ""))
+            # first frame is the connection comment
+            self.assertTrue(r.readline().startswith(b":"))
+        code, _ = self.get("/api/events?repo=labrepo&name=nope")
+        self.assertEqual(code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

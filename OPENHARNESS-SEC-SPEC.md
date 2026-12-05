@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.5.0
+**Version:** 1.6.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -767,6 +767,13 @@ they were produced under.
   from `blueprint.py --suggest` scoring over mode + INFRA.md
   vocabulary (`--hint-keywords` to extend). Hints are informational
   only and never authorize anything.
+- **1.6.0** (additive): `serve.py` gains `/api/evidence` (capped,
+  traversal-safe read of finding evidence artifacts) and
+  `/api/events` (SSE stream pushing engagement snapshots on
+  decisions.log/SCENARIOS.md/finding-state/halt changes); dashboard
+  engagement pages subscribe for live updates and findings gain an
+  evidence file viewer. New playbooks: `playbooks/privesc-postex.md`,
+  `playbooks/ad-tradecraft.md`. Read-only guarantees unchanged.
 
 ---
 

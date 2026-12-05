@@ -135,6 +135,24 @@ export interface BlueprintDetail {
   markdown: string
 }
 
+export interface EvidenceFile {
+  id: string
+  eid: string
+  file: string
+  size: number
+  truncated: boolean
+  text: string
+}
+
+export interface EngagementSnapshot {
+  ts: string
+  decisions_total: number
+  decisions_allowed: number
+  findings: Record<string, string>
+  scenarios: { done: number; total: number }
+  halted: boolean
+}
+
 export interface Overview {
   spec_version: string
   repos: string[]
@@ -181,4 +199,9 @@ export const api = {
     ),
   blueprint: (id: string) =>
     _fetch<BlueprintDetail>(`/blueprints/detail${qs({ id })}`),
+  evidence: (repo: string, name: string, id: string, eid: string, file: string) =>
+    _fetch<EvidenceFile>(`/evidence${qs({ repo, name, id, eid, file })}`),
+  /** SSE stream URL for live engagement updates (EventSource). */
+  eventsUrl: (repo: string, name: string) =>
+    `${BASE}/events${qs({ repo, name })}`,
 }

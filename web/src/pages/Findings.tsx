@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { api, Engagement, FindingDetail as FindingDetailData } from '../api'
+import {
+  api,
+  Engagement,
+  EvidenceFile,
+  FindingDetail as FindingDetailData,
+} from '../api'
 import Markdown from '../components/Markdown'
 import {
   Badge,
   Card,
+  Drawer,
   EmptyState,
   ErrorNote,
   ListCard,
   Loading,
+  OutputBlock,
   SectionTitle,
 } from '../components/ui'
 
@@ -26,10 +33,62 @@ function cvssScore(cvss: FindingDetailData['cvss']): string {
   return last?.score ? String(last.score) : ''
 }
 
+function EvidenceViewer({
+  repo,
+  eng,
+  finding,
+  ev,
+  file,
+  onClose,
+}: {
+  repo: string
+  eng: string
+  finding: string
+  ev: string
+  file: string
+  onClose: () => void
+}) {
+  const [data, setData] = useState<EvidenceFile | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    setData(null)
+    setErr(null)
+    api.evidence(repo, eng, finding, ev, file)
+      .then(setData)
+      .catch((e) => setErr(e?.message || 'Failed to load evidence'))
+  }, [repo, eng, finding, ev, file])
+
+  return (
+    <Drawer
+      open
+      onClose={onClose}
+      wide
+      title={file}
+      subtitle={`${finding} · ${ev}`}
+      meta={
+        data && (
+          <span className="font-mono">
+            {data.size} bytes{data.truncated ? ' (truncated)' : ''}
+          </span>
+        )
+      }
+    >
+      {err && <ErrorNote>{err}</ErrorNote>}
+      {!err && !data && <Loading label="Loading evidence…" />}
+      {data && <OutputBlock text={data.text} />}
+    </Drawer>
+  )
+}
+
 function FindingView({ repo, eng, id }: { repo: string; eng: string; id: string }) {
   const [f, setF] = useState<FindingDetailData | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [viewer, setViewer] = useState<{
+    ev: string
+    file: string
+  } | null>(null)
 
   useEffect(() => {
     setLoaded(false)
@@ -85,7 +144,14 @@ function FindingView({ repo, eng, id }: { repo: string; eng: string; id: string 
                 {ev.files.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {ev.files.map((fn) => (
-                      <Badge key={fn} tone="neutral" mono>{fn}</Badge>
+                      <button
+                        key={fn}
+                        type="button"
+                        onClick={() => setViewer({ ev: ev.id, file: fn })}
+                        className="rounded-full transition-opacity hover:opacity-80"
+                      >
+                        <Badge tone="neutral" mono>{fn}</Badge>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -93,6 +159,17 @@ function FindingView({ repo, eng, id }: { repo: string; eng: string; id: string 
             ))}
           </ListCard>
         </section>
+      )}
+
+      {viewer && (
+        <EvidenceViewer
+          repo={repo}
+          eng={eng}
+          finding={id}
+          ev={viewer.ev}
+          file={viewer.file}
+          onClose={() => setViewer(null)}
+        />
       )}
     </div>
   )

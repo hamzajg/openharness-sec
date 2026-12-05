@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -28,6 +30,7 @@ import findings as F  # noqa: E402
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 TOOLKIT = "toolkit"
+EVIDENCE_MAX = 262144  # 256 KiB cap on served evidence files
 
 
 # ---------------------------------------------------------------- scans
@@ -319,6 +322,112 @@ def blueprint_detail(bid: str) -> dict | None:
             if bp_file.exists() else ""}
 
 
+def evidence_file(repo: str, eng_name: str, fid: str,
+                  eid: str, fname: str) -> dict | None:
+    """Text content of one evidence artifact — read-only, capped."""
+    if not all(NAME_RE.match(x) for x in (fid, eid, fname)):
+        return None
+    eng = engagement_dir_for(repo, eng_name)
+    if eng is None:
+        return None
+    evdir = (eng / "findings" / fid / "evidence" / eid).resolve()
+    fp = (evdir / fname).resolve()
+    root = (eng / "findings" / fid / "evidence").resolve()
+    if not str(fp).startswith(str(root) + os.sep) or \
+            not fp.is_file():
+        return None
+    size = fp.stat().st_size
+    raw = fp.read_bytes()[:EVIDENCE_MAX]
+    return {"id": fid, "eid": eid, "file": fname, "size": size,
+            "truncated": size > EVIDENCE_MAX,
+            "text": raw.decode("utf-8", errors="replace")}
+
+
+# ---------------------------------------------------------------- events
+
+def engagement_snapshot(eng: Path) -> dict:
+    recs = C.log_records(eng)
+    findings = {}
+    froot = eng / "findings"
+    if froot.is_dir():
+        for fd in sorted(froot.iterdir()):
+            if fd.is_dir() and fd.name != "_quarantine":
+                findings[fd.name] = F.read_state(fd) or "unknown"
+    sc = parse_scenarios(eng)
+    return {
+        "ts": C.utcnow().isoformat(),
+        "decisions_total": len(recs),
+        "decisions_allowed": sum(
+            1 for r in recs if r.get("result") == "allowed"),
+        "findings": findings,
+        "scenarios": {"done": sc["done"], "total": sc["total"]},
+        "halted": (eng / ".auth" / "halted").exists(),
+    }
+
+
+def _watch_fingerprint(eng: Path) -> dict:
+    fp = {}
+    for rel in (".auth/decisions.log", "SCENARIOS.md",
+                "validated.json"):
+        p = eng / rel
+        try:
+            st = p.stat()
+            fp[rel] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            fp[rel] = None
+    froot = eng / "findings"
+    if froot.is_dir():
+        for fd in sorted(froot.iterdir()):
+            if fd.is_dir():
+                sp = fd / "state"
+                try:
+                    st = sp.stat()
+                    fp[f"findings/{fd.name}"] = \
+                        (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    fp[f"findings/{fd.name}"] = None
+    fp["halted"] = (eng / ".auth" / "halted").exists()
+    return fp
+
+
+def sse_events(handler: BaseHTTPRequestHandler, eng: Path) -> None:
+    """Server-Sent Events stream over engagement state changes.
+
+    Polls artifact mtimes once per second and pushes an `update` event
+    with a fresh snapshot whenever anything changes. Read-only; runs
+    until the client disconnects.
+    """
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.send_header("Cache-Control", "no-cache")
+    handler.send_header("Connection", "keep-alive")
+    handler.end_headers()
+    try:
+        handler.wfile.write(b": connected\n\n")
+        handler.wfile.flush()
+        last_fp = _watch_fingerprint(eng)
+        last_send = time.monotonic()
+        while True:
+            fp = _watch_fingerprint(eng)
+            if fp != last_fp:
+                last_fp = fp
+                payload = json.dumps(
+                    {"type": "update",
+                     "snapshot": engagement_snapshot(eng)},
+                    default=str).encode()
+                handler.wfile.write(b"event: update\ndata: " +
+                                    payload + b"\n\n")
+                handler.wfile.flush()
+                last_send = time.monotonic()
+            elif time.monotonic() - last_send > 15:
+                handler.wfile.write(b": hb\n\n")
+                handler.wfile.flush()
+                last_send = time.monotonic()
+            time.sleep(1.0)
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return
+
+
 def overview() -> dict:
     engs = list_engagements()
     findings_states, findings_sev = {}, {}
@@ -450,6 +559,18 @@ def route(handler: BaseHTTPRequestHandler, path: str,
         if d is None:
             return json_response(handler, {"error": "not found"}, 404)
         return json_response(handler, d)
+    if path == "/api/evidence":
+        d = evidence_file(q("repo") or "", q("name") or "",
+                          q("id") or "", q("eid") or "",
+                          q("file") or "")
+        if d is None:
+            return json_response(handler, {"error": "not found"}, 404)
+        return json_response(handler, d)
+    if path == "/api/events":
+        eng = engagement_dir_for(q("repo") or "", q("name") or "")
+        if eng is None:
+            return json_response(handler, {"error": "not found"}, 404)
+        return sse_events(handler, eng)
     json_response(handler, {"error": "unknown endpoint"}, 404)
 
 
