@@ -62,6 +62,7 @@ Everything else in this toolkit exists to serve that principle:
 │ ├── library.py # technique library ingest/suggest/export
 │ ├── blueprint.py # engagement blueprints: distill/seal/suggest
 │ ├── scenarios.py # SCENARIOS.md checklist tracking
+│ ├── serve.py # read-only JSON API + SPA host (:7338)
 │ └── oracle.py # halt/clear kill switch
 ├── templates/
 │ ├── engagement/ # scaffolding templates per mode
@@ -72,6 +73,7 @@ Everything else in this toolkit exists to serve that principle:
 ├── playbooks/ # phased methodologies (recon-osint.md)
 ├── techniques/ # toolkit-local technique library (T--/)
 ├── blueprints/ # B-NNN engagement-pattern entries + manifest
+├── web/ # observer dashboard (Vite + React + TS + Tailwind)
 └── tests/ # offline test suites
 ```
 
@@ -227,6 +229,22 @@ python skills/scenarios.py --engagement acme-pt-2025 \
 ```
 
 Unchecked items at report time belong in "What was NOT tested".
+
+### Dashboard (observer)
+
+`skills/serve.py` exposes a read-only JSON API over the on-disk
+artifacts and, when `web/dist` exists, hosts the built SPA:
+
+```bash
+python skills/serve.py            # http://127.0.0.1:7338
+cd web && npm install && npm run dev   # vite dev server, proxies /api
+```
+
+Pages: Overview, Engagements (scope/decisions/scenarios/report),
+Findings (markdown + evidence chains + CVSS), Library (per-repo +
+toolkit techniques), Blueprints (list + keyword suggest). The
+observer never writes engagement state and never authorizes — every
+mutating action still goes through the skills.
 
 Kill switch
 Immediate halt of all target-touching activity:

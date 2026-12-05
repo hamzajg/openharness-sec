@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.3.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.4.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -9,7 +9,7 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   (hash chains, YAML-subset parser, redaction). Public skills:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
   `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
-  `scenarios.py`, `oracle.py`.
+  `scenarios.py`, `serve.py`, `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
 - `templates/` — engagement/bounty/report skeletons.
@@ -25,6 +25,10 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   narrative, `--seal` (refuses TODOs and target-specific residuals;
   draft-only `draft-tokens.txt` blocklist is deleted at seal).
   `--suggest` is advisory only — never authorizes anything.
+- `web/` — observer dashboard: Vite + React + TS + Tailwind v4,
+  mirrors the parent openharness/web stack. `skills/serve.py` is the
+  stdlib-only backend (GET `/api/*`, binds 127.0.0.1:7338, serves
+  `web/dist` when built). Read-only — never writes engagement state.
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
   GATES.md, SCENARIOS.md, scope.json, validated.json, `.auth/`,
@@ -35,6 +39,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
 
 - Tests: `python3 -m pytest tests/ -q` (or `python3 -m unittest`)
 - Skill smoke: `python3 skills/<name>.py --help` must exit 0
+- Web: `cd web && npm install && npm run build` (tsc + vite); dev
+  server proxies `/api` → `127.0.0.1:7338` (`python3 skills/serve.py`)
 - All skills accept `--repo-root <path>` pointing at the **target
   repo** — engagements resolve to `<repo>/pentest/<name>/` and the
   technique library to `<repo>/techniques/` (tests use temp dirs);

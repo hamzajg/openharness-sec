@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------ *
+ * Design tokens — the single source of truth for color and type.
+ *
+ * Tailwind v4 is CSS-first: this @theme block is the only theme
+ * definition. Do not add a tailwind.config.ts beside it. Components
+ * consume semantic names (bg-surface, text-ink, bg-ok/10) so a palette
+ * change is one edit here, not a sweep of every page.
+ *
+ * Status tokens: one value per meaning, used for text, fills and rings
+ * with Tailwind's opacity modifier (bg-ok/10, ring-warn/30).
+ * Contrast: ink-* and every status token meet WCAG 2.1 AA (4.5:1) on
+ * both canvas (#0a0a0a) and surface (#171717).
+ * ------------------------------------------------------------------ */
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "JetBrains Mono",
+    "Fira Code", Menlo, Consolas, monospace;
+
+  --color-canvas: #0a0a0a;    /* app background        (neutral-950) */
+  --color-surface: #171717;   /* cards, panels         (neutral-900) */
+  --color-line: #262626;      /* borders, tracks       (neutral-800) */
+  --color-line-strong: #404040; /* dots, emphasis      (neutral-700) */
+
+  --color-ink: #f5f5f5;       /* headings              (neutral-100) */
+  --color-ink-body: #d4d4d4;  /* body text             (neutral-300) */
+  --color-ink-dim: #a3a3a3;   /* secondary text        (neutral-400) */
+  --color-ink-mute: #8a8a8a;  /* labels, meta          (neutral-500) */
+  --color-ink-faint: #818181; /* hints, placeholders   — AA floor on surface */
+
+  /* Brand accent — links, icons, active nav. */
+  --color-accent: #38bdf8;
+  --color-accent-hover: #7dd3fc;
+  /* Solid fill for the primary action. */
+  --color-accent-strong: #0284c7;
+  --color-accent-strong-hover: #0ea5e9;
+
+  /* Status — one value per meaning; never reach for the raw palette. */
+  --color-info: #38bdf8;
+  --color-ok: #34d399;
+  --color-warn: #fbbf24;
+  --color-danger: #f87171;
+  --color-alt: #a78bfa;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: rgb(56 189 248 / 0.3);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #3f3f46 transparent;
+  }
+}
+
+@keyframes drawer-in {
+  from { transform: translateX(24px); opacity: 0.6; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.drawer-panel { animation: drawer-in 0.18s ease-out; }
+.drawer-backdrop { animation: backdrop-in 0.15s ease-out; }
+
+/* Respect the OS setting: remove entrance animation and the pulse/spin
+   loops, and stop transitions from animating state changes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

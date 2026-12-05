@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -757,6 +757,11 @@ they were produced under.
   distill→seal flow + `SELF/blocks/blueprints.md` (§8.4) — sanitized,
   hash-chained engagement-pattern learning at toolkit level;
   `--suggest` advisory only. Engagement and library formats unchanged.
+- **1.4.0** (additive): `skills/serve.py` — read-only stdlib JSON API
+  (`/api/*`) plus optional `web/dist` SPA hosting; `web/` — Vite +
+  React + TS + Tailwind observer dashboard (engagements, findings,
+  scenarios, decisions, techniques, blueprints). Observer only:
+  serves artifacts, never writes engagement state, never authorizes.
 
 ---
 

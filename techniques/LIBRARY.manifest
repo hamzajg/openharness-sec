@@ -3,5 +3,5 @@
 # head: self-hash of the last entry's meta.yaml
 entries: ["T-REC-001", "T-REC-002", "T-DSC-001"]
 head: 78f0394606bcd209fe11f0ed0f1932517b290ecf50b62101d1cb29239d9fb3fb
-spec_version: 1.3.0
+spec_version: 1.4.0
 updated: 2026-12-05T16:06:15Z

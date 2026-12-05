@@ -4,3 +4,7 @@ __pycache__/
 pentest/*/
 !pentest/.gitkeep
 sources/
+
+# web dashboard
+web/node_modules/
+web/dist/
