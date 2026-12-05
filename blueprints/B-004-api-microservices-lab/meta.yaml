@@ -1,0 +1,11 @@
+id: B-004
+slug: api-microservices-lab
+archetype: assessment
+mode: assessment
+mitre: [T1078, T1190, T1550]
+created: "2026-12-05T21:11:20Z"
+source_repo_hash: 958b94695c4ab3b3f656efe0283b6c9143f0d6b546bc07fbea7e68df3c6b70a3
+reuse_count: 0
+prev: 4490ca07f32f2c66748c7eada586e5f090ffd4de24c937ab52e6b3e9cb1faab1
+sealed_at: "2026-12-05T21:11:43Z"
+self: bc80a37662001881d8981cf3d7922e385092be33b4ac7c6b8a9c6720dfeaf4b8

@@ -1,4 +1,4 @@
-entries: [B-001, B-002, B-003]
-head: 4490ca07f32f2c66748c7eada586e5f090ffd4de24c937ab52e6b3e9cb1faab1
-spec_version: 1.6.0
-updated: "2026-12-05T17:48:32Z"
+entries: [B-001, B-002, B-003, B-004]
+head: bc80a37662001881d8981cf3d7922e385092be33b4ac7c6b8a9c6720dfeaf4b8
+spec_version: 1.7.0
+updated: "2026-12-05T21:11:43Z"
