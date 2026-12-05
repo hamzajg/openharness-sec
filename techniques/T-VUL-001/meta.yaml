@@ -1,0 +1,10 @@
+id: T-VUL-001
+category: VUL
+mitre: T1595.003
+modes: [assessment]
+created: "2026-12-05T14:42:45Z"
+source_engagement: example-engagement
+source_finding: F-002-vuln-sensitive-file-exposure
+prev: feebe0dd5be0c29e7e7d30e46c30d4bf39248f888c5bc2dc7ea7331c10df538c
+reuse_count: 0
+self: 32e4d9673104851717d7d72fb8d6fd0062cf44fcf7c284fc23ef570283831f9d

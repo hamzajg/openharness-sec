@@ -97,13 +97,14 @@ def _ip_rules(scope: dict, deny: bool) -> list[str]:
     rules = []
     for t in (scope.get("deny" if deny else "allow") or []):
         t = str(t).strip()
+        cand = C.host_of_target(t) if "://" in t else t
         try:
-            ipaddress.ip_network(t, strict=False)
-            rules.append(t)
+            ipaddress.ip_network(cand, strict=False)
+            rules.append(cand)
         except ValueError:
             try:
-                ipaddress.ip_address(t)
-                rules.append(t)
+                ipaddress.ip_address(cand)
+                rules.append(cand)
             except ValueError:
                 pass
     return rules
@@ -154,10 +155,13 @@ def check_target(target: str, scope: dict, resolver=resolve_host):
     allow_name = _name_rules(scope, deny=False)
     deny_name = _name_rules(scope, deny=True)
 
-    # --- IP / CIDR literal target ---
-    if kind in ("ip", "cidr"):
+    # --- IP / CIDR literal target (incl. URL whose host is an IP) ---
+    ip_literal_host = kind not in ("ip", "cidr") and \
+        C.is_ip_literal(host)
+    if kind in ("ip", "cidr") or ip_literal_host:
+        net_src = host if ip_literal_host else t
         try:
-            net = ipaddress.ip_network(t, strict=False)
+            net = ipaddress.ip_network(net_src, strict=False)
         except ValueError:
             return False, 2, f"unparseable target {t}"
         # best (most specific) allow rule containing the whole target net
@@ -167,7 +171,7 @@ def check_target(target: str, scope: dict, resolver=resolve_host):
                 rnet = ipaddress.ip_network(rule, strict=False)
             except ValueError:
                 continue
-            if net.subnet_of(rnet):
+            if rnet.version == net.version and net.subnet_of(rnet):
                 best_allow = max(best_allow, rnet.prefixlen)
         if best_allow < 0:
             return False, 2, f"{t} not within any allow CIDR"
@@ -178,7 +182,8 @@ def check_target(target: str, scope: dict, resolver=resolve_host):
                 dnet = ipaddress.ip_network(rule, strict=False)
             except ValueError:
                 continue
-            if dnet.prefixlen >= best_allow and net.overlaps(dnet):
+            if dnet.version == net.version and dnet.prefixlen >= best_allow \
+                    and net.overlaps(dnet):
                 return False, 2, \
                     f"{t} overlaps denied range {rule}"
         return True, 0, "ok"

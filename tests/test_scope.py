@@ -77,6 +77,31 @@ class TestScopeMatch(ScopeBase):
         # app.test resolves via real DNS -> likely fails -> exit 6
         self.assertIn(rc, (0, 6))
 
+    def test_url_with_ip_literal_host(self):
+        # allow entry "http://127.0.0.1:3000" must authorize the URL
+        eng = H.make_engagement(
+            self.tmp, name="eng-urlip",
+            auth_kwargs={"allow": ["http://127.0.0.1:3000"]})
+        rc, _, err = H.authorize("eng-urlip", self.tmp,
+                                 "http://127.0.0.1:3000/admin", "scan")
+        self.assertEqual(rc, 0, err)
+        # ...but not a different port on the same host IP? host-level
+        # match still applies; a different IP must refuse
+        rc, _, err = H.authorize("eng-urlip", self.tmp,
+                                 "http://127.0.0.2:3000/", "scan")
+        self.assertEqual(rc, 2)
+
+    def test_mixed_v4_v6_scope_rules(self):
+        eng = H.make_engagement(
+            self.tmp, name="eng-v6",
+            auth_kwargs={"allow": ["127.0.0.0/8", "::1/128"]})
+        rc, _, err = H.authorize("eng-v6", self.tmp, "127.0.0.1", "scan")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.authorize("eng-v6", self.tmp, "::1", "scan")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.authorize("eng-v6", self.tmp, "10.1.2.3", "scan")
+        self.assertEqual(rc, 2)
+
 
 class TestWindowAndHalt(ScopeBase):
     def test_expired_window_mid_run(self):
