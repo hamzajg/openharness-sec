@@ -34,11 +34,13 @@ def run(fn, argv):
 
 
 def auth_text(name="eng-test", mode="assessment", principal=PRINCIPAL,
-              allow=None, deny=None, window=None, extra=""):
+              allow=None, deny=None, window=None, egress=None, extra=""):
     allow = allow if allow is not None else ["10.0.0.0/8", "127.0.0.0/8",
                                              "app.test", "*.example.com"]
     deny = deny or []
     ws, we = window or (WINDOW_START, WINDOW_END)
+    src_block = (f"source:\n  egress: [{', '.join(egress)}]\n"
+                 if egress else "")
     head = f"""# AUTH.md — test authorization
 principal: "{principal}"
 organization: "Test Org"
@@ -48,7 +50,7 @@ window_start: "{ws}"
 window_end: "{we}"
 authorization_doc: "test-sow-inline"
 {extra}
-scope:
+{src_block}scope:
   allow:
 {chr(10).join('    - "' + t + '"' for t in allow)}
   deny:
@@ -92,12 +94,15 @@ def make_engagement(tmp_path, name="eng-test", mode="assessment",
     return eng
 
 
-def authorize(name, repo_root, targets, cls, tool=None, now=None):
+def authorize(name, repo_root, targets, cls, tool=None, now=None,
+              egress=None):
     argv = ["--engagement", name, "--repo-root", str(repo_root),
             "--action", "authorize", "--targets", targets,
             "--action-class", cls]
     if tool:
         argv += ["--tool", tool]
+    if egress:
+        argv += ["--egress", egress]
     if now:
         argv += ["--now", now]
     return run(S.main, argv)

@@ -1,0 +1,17 @@
+# torrc template — copy to /etc/tor/torrc or ~/.tor/rc and adjust.
+# Operator-side setup only; never part of a tool run.
+
+SocksPort 9050
+# DNSPort 5353   # uncomment + point proxychains dns at it if preferred
+# TransPort 9040  # for transparent proxying (advanced; not used by runtool)
+
+# Avoid guard/exit relays that are known-bad or in censored regions:
+# ExcludeExitNodes {cn},{ru},{ir},{kp}
+
+# For hostile/censored networks, add a bridge or obfs4:
+#   https://bridges.torproject.org/  -> fetch a bridge line
+#   UseBridges 1
+#   ClientTransportPlugin obfs4 exec /usr/bin/obfs4proxy
+#   Bridge obfs4 <IP>:<ORPort> <FINGERPRINT> cert=<CERT> iat-mode=0
+
+# Do NOT run more than one tor instance; runtool assumes 127.0.0.1:9050.

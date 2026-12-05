@@ -151,15 +151,36 @@ def main(argv=None) -> int:
     if decision_consumed(eng_dir, args.decision):
         return refuse(f"decision {args.decision} already consumed", 2)
     action_class = str(dec.get("action_class", ""))
+    # egress: authorized at decision time; runtool injects the wrapper
+    # itself — manual proxy wrappers in argv are always refused so the
+    # executed path is exactly what was authorized.
+    egress = C.parse_egress_value(str(dec.get("egress") or C.EGRESS_DIRECT))
+    if egress is None:
+        return refuse(f"decision has invalid egress "
+                      f"'{dec.get('egress')}'", 5)
+    if C.is_wrapper(tool_argv):
+        return refuse("proxy wrappers are injected by runtool from the "
+                      "authorized egress — do not wrap tools manually",
+                      5)
+    inner_argv = C.strip_wrappers(tool_argv)
     # class mismatch: tool mapping must equal decision class
-    tool_name = Path(str(tool_argv[0])).name
+    tool_name = Path(str(inner_argv[0])).name
     mapped = C.tool_action_class(tool_name)
     if mapped is None:
         return refuse(f"tool '{tool_name}' has no action-class mapping "
                       "(SELF/data/tool-classes.json)", 2)
-    if mapped != action_class:
+    allowed_classes = mapped if isinstance(mapped, list) else [mapped]
+    if action_class not in allowed_classes:
         return refuse(f"class mismatch: decision={action_class} "
-                      f"tool={mapped}", 5)
+                      f"tool={tool_name} allows {allowed_classes}", 5)
+    # resolve egress wrapper conf before consuming the decision
+    exec_argv = list(inner_argv)
+    if egress != C.EGRESS_DIRECT:
+        conf = C.egress_conf_path(egress, args.repo_root)
+        if conf is None or not conf.exists():
+            return refuse(f"no proxychains conf for egress '{egress}' "
+                          f"({conf})", 5)
+        exec_argv = ["proxychains4", "-f", str(conf)] + exec_argv
     # quiet hours re-check for active classes
     try:
         roe = C.effective_roe(eng_dir, val.get("mode"), args.repo_root)
@@ -184,7 +205,7 @@ def main(argv=None) -> int:
     rl_spec = (roe.get("rate_limit") or {}).get(action_class)
     if rl_spec:
         rate = C.rate_limit_per_second(str(rl_spec))
-    targets = list(dec.get("targets") or []) + tool_argv[1:]
+    targets = list(dec.get("targets") or []) + inner_argv[1:]
     hosts = hosts_in(targets)
 
     # consume the decision BEFORE spawn (one-shot; a crashed run still
@@ -203,7 +224,7 @@ def main(argv=None) -> int:
     timed_out = False
     try:
         proc = subprocess.run(
-            tool_argv, capture_output=True, text=True,
+            exec_argv, capture_output=True, text=True,
             timeout=run_budget,
             start_new_session=True,
         )
@@ -225,7 +246,10 @@ def main(argv=None) -> int:
     (run_dir / "stderr.txt").write_text(err or "", encoding="utf-8")
     meta = {
         "decision_id": args.decision,
-        "tool": tool_argv,
+        "tool": tool_name,
+        "argv": tool_argv,
+        "exec_argv": exec_argv,
+        "egress": egress,
         "exit_code": code,
         "timed_out": timed_out,
         "elapsed_seconds": round(elapsed, 3),

@@ -548,6 +548,25 @@ def cmd_authorize(args) -> int:
         eprint(f"plan matches denied action: {denial!r}")
         return 5
 
+    # egress authorization: requested path must be in AUTH source.egress
+    egress = C.parse_egress_value(args.egress)
+    if egress is None:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"bad egress '{args.egress}'",
+                               "exit": 5, "action_class": action_class})
+        eprint(f"invalid egress '{args.egress}' "
+               "(want direct|tor|proxy:<name>)")
+        return 5
+    allowed_egress = C.auth_allowed_egress(auth)
+    if egress not in allowed_egress:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"egress {egress} not permitted",
+                               "exit": 5, "action_class": action_class,
+                               "egress": egress})
+        eprint(f"egress '{egress}' not in AUTH.md source.egress "
+               f"{sorted(allowed_egress)}")
+        return 5
+
     # noise ceiling
     if noise_exceeded(eng_dir, action_class, roe.get("noise_ceiling"), now):
         C.append_log(eng_dir, {"action": "authorize", "result": "refused",
@@ -616,7 +635,7 @@ def cmd_authorize(args) -> int:
     rec = C.append_log(eng_dir, {
         "action": "authorize", "result": "allowed",
         "targets": targets, "action_class": action_class,
-        "tool": args.tool, "gate": gate_used,
+        "tool": args.tool, "gate": gate_used, "egress": egress,
         "validated_ref": val.get("self"),
     })
     print(rec["id"])
@@ -650,6 +669,9 @@ def main(argv=None) -> int:
     ap.add_argument("--targets", default="")
     ap.add_argument("--action-class", dest="action_class", default="")
     ap.add_argument("--tool", default=None)
+    ap.add_argument("--egress", default=C.EGRESS_DIRECT,
+                    help="direct|tor|proxy:<name> — must be permitted by "
+                         "AUTH.md source.egress")
     ap.add_argument("--now", default=None,
                     help="ISO timestamp override (testing/replay)")
     args = ap.parse_args(argv)

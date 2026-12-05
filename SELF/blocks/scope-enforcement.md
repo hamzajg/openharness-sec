@@ -24,7 +24,8 @@ python3 skills/scope.py --engagement <name> --action=validate
 
 # authorize a specific action
 python3 skills/scope.py --engagement <name> --action=authorize \
-    --targets <t,...> --action-class <class> [--tool <tool>]
+    --targets <t,...> --action-class <class> [--tool <tool>] \
+    [--egress direct|tor|proxy:<name>]
 
 # check current state without granting anything
 python3 skills/scope.py --engagement <name> --action=status
@@ -36,6 +37,7 @@ appends to `.auth/decisions.log`:
 ```json
 {"id":"d-0007","ts":"...","action":"authorize","targets":["10.10.3.21"],
  "action_class":"scan","tool":"nmap","gate":"none",
+ "egress":"direct",
  "validated_ref":"<sha256 of validated.json>","prev":"...","self":"..."}
 ```
 
@@ -116,3 +118,22 @@ runtool.py --engagement <name> --decision <decision_id> -- <tool> [args]
 - Refuses: unknown decision_id, already-consumed one-shot decision,
   halted flag, class mismatch between decision and tool→class mapping.
 - Hard kill on budget overrun.
+
+## Egress (spec 1.1.0)
+
+The source path of a run is an authorized property of its decision:
+
+- `scope.py authorize --egress <direct|tor|proxy:<name>>` is refused
+  (exit 5) unless the value appears in AUTH.md `source.egress`.
+  Absent that block, only `direct` is permitted.
+- The decision records `egress`; runtool.py resolves the proxychains
+  conf from `tradecraft/` and prepends `proxychains4 -f <conf>`
+  itself. Agents never hand-wrap tools — a `proxychains*`/`torsocks`/
+  `torify` token in argv is refused (exit 5) on every egress.
+- Tool→class mapping strips wrapper prefixes before lookup so a
+  wrapped invocation still maps to the right class.
+- Missing conf file → refuse before consuming the decision.
+- Run `meta.json` records `egress`, `argv`, and `exec_argv` so the
+  executed path is auditable.
+- Egress never bypasses scope, ROE, gates, rate limits, or quiet
+  hours — it changes only where packets originate.

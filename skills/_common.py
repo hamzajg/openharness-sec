@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "1.0.0"
+SPEC_VERSION = "1.1.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -916,3 +916,84 @@ _HIGH_CONFIDENCE = re.compile(
 def secret_residuals(text: str) -> list[str]:
     """High-confidence secret patterns still present after redaction."""
     return [m.group(0)[:12] + "…" for m in _HIGH_CONFIDENCE.finditer(text)]
+
+
+# ---------------------------------------------------------------- egress
+
+# Proxy-wrapper prefixes stripped before tool->class mapping and checked
+# for egress consistency. The agent never wraps manually — runtool.py
+# injects the wrapper itself from the authorized decision's egress.
+WRAPPER_PREFIXES = ("proxychains", "proxychains4", "proxychains-ng",
+                    "torsocks", "torify")
+
+EGRESS_DIRECT = "direct"
+_EGRESS_RE = re.compile(r"^(direct|tor|proxy:[A-Za-z0-9_.-]+)$")
+
+
+def parse_egress_value(value: str) -> str | None:
+    """Validate an egress specifier; returns normalized or None."""
+    v = str(value or "").strip()
+    return v if _EGRESS_RE.match(v) else None
+
+
+def auth_allowed_egress(auth: dict) -> set[str]:
+    """Egress paths AUTH.md source.egress permits. Default: direct only."""
+    src = (auth or {}).get("source") or {}
+    egress = src.get("egress") if isinstance(src, dict) else None
+    if egress is None:
+        egress = (auth or {}).get("egress")
+    if isinstance(egress, str):
+        egress = [egress]
+    if not egress:
+        return {EGRESS_DIRECT}
+    out = set()
+    for e in egress:
+        v = parse_egress_value(e)
+        if v:
+            out.add(v)
+    return out or {EGRESS_DIRECT}
+
+
+def egress_conf_path(egress: str, repo_root: Path | None = None) -> Path | None:
+    """Resolve the proxychains conf for an egress value.
+
+    tor -> tradecraft/proxychains-tor.conf
+    proxy:<name> -> tradecraft/proxychains-<name>.conf
+    direct -> None
+    """
+    if egress == EGRESS_DIRECT:
+        return None
+    root = Path(repo_root) if repo_root else code_root()
+    if egress == "tor":
+        return root / "tradecraft" / "proxychains-tor.conf"
+    if egress.startswith("proxy:"):
+        name = egress.split(":", 1)[1]
+        return root / "tradecraft" / f"proxychains-{name}.conf"
+    return None
+
+
+def is_wrapper(tool_argv: list[str]) -> bool:
+    """True if argv[0] is a known proxy wrapper binary."""
+    if not tool_argv:
+        return False
+    base = Path(str(tool_argv[0])).name
+    return base in WRAPPER_PREFIXES or \
+        any(base.startswith(w) for w in WRAPPER_PREFIXES)
+
+
+def strip_wrappers(tool_argv: list[str]) -> list[str]:
+    """Remove leading proxy-wrapper tokens (and their -f <conf> args)
+    so the real tool name is argv[0]."""
+    argv = list(tool_argv)
+    while argv:
+        base = Path(str(argv[0])).name
+        if base not in WRAPPER_PREFIXES and not any(
+                base.startswith(w) for w in WRAPPER_PREFIXES):
+            break
+        argv.pop(0)
+        # consume wrapper options like '-f conf' or '--conf conf'
+        while argv and str(argv[0]).startswith("-"):
+            opt = argv.pop(0)
+            if opt in ("-f", "--conf", "-c") and argv:
+                argv.pop(0)
+    return argv

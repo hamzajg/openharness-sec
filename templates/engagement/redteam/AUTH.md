@@ -26,6 +26,12 @@ scope:
   deny:
     - "192.168.1.1"
 
+# Optional (spec 1.1.0): permitted egress paths for --egress decisions.
+# direct always implied; add tor / proxy:<name> only if the principal
+# authorizes them. Absent this block, only direct egress is allowed.
+# source:
+#   egress: [direct, tor]
+
 signature:
   body_hash: "COMPUTE-ME"
   acknowledged_by: "FULL LEGAL NAME"

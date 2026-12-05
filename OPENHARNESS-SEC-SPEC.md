@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -142,7 +142,15 @@ signature: <typed acknowledgment hash block> # see §3.2
 scope:
   allow: [<targets>]
   deny: [<targets>]
+source:
+  egress: [direct, tor]        # optional; permitted egress paths
 ```
+
+`source.egress` is an optional allowlist of egress paths: `direct`,
+`tor`, or `proxy:<name>` (a `tradecraft/proxychains-<name>.conf` must
+exist). Absent the block, only `direct` is permitted — fail closed.
+Egress authorizes *how packets leave*, never *what may be touched*;
+scope/ROE/gates apply identically on every path.
 
 Optional but recommended: emergency contacts, out-of-band verification
 channel, escalation contact for destructive actions.
@@ -212,7 +220,8 @@ scope.py --engagement <name> --action=validate
 
 # authorize a specific action
 scope.py --engagement <name> --action=authorize \
-    --targets <t,...> --action-class <class> [--tool <tool>]
+    --targets <t,...> --action-class <class> [--tool <tool>] \
+    [--egress direct|tor|proxy:<name>]
 
 # check current state without granting anything
 scope.py --engagement <name> --action=status
@@ -229,6 +238,7 @@ targets: [10.10.3.21]
 action_class: scan
 tool: nmap
 gate: none | <gate id>
+egress: direct | tor | proxy:<name>
 validated_ref: <sha256 of validated.json>
 prev: <hash of previous log entry>
 self: <hash>
@@ -306,6 +316,14 @@ runtool.py --engagement <name> --decision <decision_id> -- <tool> [args...]
 - Refuses: unknown decision_id, decision already fully consumed
   (one-shot decisions), halted flag, class mismatch between decision
   and tool mapping.
+- Egress (§3.1/§4.2): when the decision's `egress` is not `direct`,
+  runtool itself prepends `proxychains4 -f <conf>` resolved from
+  `tradecraft/` (`tor` → `proxychains-tor.conf`, `proxy:<name>` →
+  `proxychains-<name>.conf`). Missing conf → refuse. A proxy wrapper
+  (`proxychains*`, `torsocks`, `torify`) appearing manually in argv is
+  always refused — the executed path must be exactly the authorized
+  one. Tool→class mapping strips wrapper prefixes before lookup. Run
+  `meta.json` records `egress`, `argv`, and `exec_argv`.
 - Wall-clock budget per run and per engagement; hard kill on overrun.
 
 ---
@@ -665,6 +683,14 @@ version and require a migration note.
 
 `LIBRARY.manifest` and every validated.json record the spec version
 they were produced under.
+
+### Changelog
+
+- **1.1.0** (additive): AUTH.md `source.egress` allowlist (§3.1);
+  `--egress` flag on `scope.py authorize` and `egress` field on
+  decisions (§4.2); runtool proxychains injection and manual-wrapper
+  refusal (§4.7); `tradecraft/` and `playbooks/` directories. Existing
+  engagements remain valid — absent `source.egress` means `direct` only.
 
 ---
 

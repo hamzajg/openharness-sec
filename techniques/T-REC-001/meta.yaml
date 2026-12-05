@@ -1,0 +1,10 @@
+id: T-REC-001
+category: REC
+mitre: T1595
+modes: [assessment, redteam, bounty, ctf]
+created: "2025-01-01T00:00:00+00:00"
+source_engagement: seed
+source_finding: playbooks/recon-osint.md
+prev: null
+reuse_count: 0
+self: 1973976e1cd82f114394ed0d34b4d0a811afe21ab3567691bb22b8a8e8577e62

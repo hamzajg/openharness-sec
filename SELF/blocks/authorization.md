@@ -23,7 +23,15 @@ signature:
 scope:
   allow: [<targets>]                   # CIDRs, IPs, globs, FQDNs, URLs
 deny: [<targets>]                      # optional explicit exclusions
+source:
+  egress: [direct, tor]                # optional; permitted egress paths
 ```
+
+`source.egress` (spec 1.1.0) is an optional allowlist of egress paths:
+`direct`, `tor`, or `proxy:<name>` (requires `tradecraft/proxychains-<name>.conf`).
+Absent the block, only `direct` is permitted — fail closed. Egress
+authorizes how packets leave the operator's network; it never expands
+scope or loosens ROE.
 
 Optional but recommended: `emergency_contacts`, `verification_channel`,
 `escalation_contact` (required contact for destructive-action gates).

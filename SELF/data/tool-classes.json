@@ -18,6 +18,8 @@
   "dnsx": "enum",
   "httpx": "enum",
   "nuclei": "enum",
+  "curl": ["passive", "enum", "exploit"],
+  "wget": ["passive", "enum", "exploit"],
   "sqlmap": "exploit",
   "metasploit": "exploit",
   "msfconsole": "exploit",

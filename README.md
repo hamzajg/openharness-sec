@@ -65,6 +65,8 @@ Everything else in this toolkit exists to serve that principle:
 │ ├── bounty/ # platform-specific report templates
 │ └── report/ # report skeletons per mode
 ├── modes/ # mode packs (assessment, redteam, bounty, ctf, blueteam)
+├── tradecraft/ # egress configs: proxychains-tor.conf, torrc, matrices
+├── playbooks/ # phased methodologies (recon-osint.md)
 ├── techniques/ # technique library (T--/)
 └── engagements// # per-engagement working directories
 ├── AUTH.md # authorization document (human-readable)
@@ -133,6 +135,26 @@ python skills/runtool.py --engagement acme-pt-2025 \
     --decision d-0007 -- nmap --top-ports 1000 10.10.3.21
 Rate limits, budgets, and window checks are applied by the wrapper — the
 tool is never trusted to self-limit.
+
+### 4a. Egress (Tor / proxychains)
+
+Egress is authorized per-decision, not improvised:
+
+```bash
+# AUTH.md must list it: source: { egress: [direct, tor] }
+python skills/scope.py --engagement acme-pt-2025 \
+    --action=authorize --targets 10.10.3.21 --action-class scan \
+    --tool nmap --egress tor
+python skills/runtool.py --engagement acme-pt-2025 \
+    --decision d-0008 -- nmap -sT -Pn --top-ports 100 10.10.3.21
+# runtool injects: proxychains4 -f tradecraft/proxychains-tor.conf nmap ...
+```
+
+Manual `proxychains4`/`torsocks` in argv is refused — runtool owns the
+wrapper so the executed path is exactly what was authorized. See
+`tradecraft/egress.md` (setup + per-tool compatibility) and
+`tradecraft/evasion.md` (tactics catalog). Recon methodology:
+`playbooks/recon-osint.md`.
 
 5. Record findings
 python skills/findings.py --engagement acme-pt-2025 --new \
@@ -208,6 +230,7 @@ test_roe.py	ROE grammar, fail-closed defaults, gate lines, rate conversion, nois
 test_findings.py	lifecycle transitions, evidence chain, redaction preflight, CVSS snapshots
 test_reportgen.py	traceability, skeleton order, redaction residual, rebuild hash-match
 test_library.py	ingest lint, hash chain integrity, sanitization, reuse counters
+test_egress.py	egress allowlist, proxychains injection, wrapper refusal
 Safety posture summary
 Fail closed everywhere. Absence of a rule = denial.
 Files over memory. Nothing is authorized by what the agent "knows"
@@ -230,7 +253,7 @@ designed to make unauthorized use fail loudly — but responsibility for
 compliance remains with the operator.
 
 
-Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.0.0 — normative; where any other
+Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.1.0 — normative; where any other
 document conflicts, the spec wins. See `CONTRACTS.md` for the derived
 contract summary and `AGENTS.md` for build/test commands.
 

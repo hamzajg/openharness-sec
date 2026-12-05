@@ -1,0 +1,10 @@
+id: T-DSC-001
+category: DSC
+mitre: T1595.003
+modes: [assessment, redteam, bounty, ctf]
+created: "2025-01-01T00:00:00+00:00"
+source_engagement: seed
+source_finding: playbooks/recon-osint.md
+prev: 789e1ae9f73d019af2c734c72fd122626fd74b69d416a7538306e2978b251c53
+reuse_count: 0
+self: 78f0394606bcd209fe11f0ed0f1932517b290ecf50b62101d1cb29239d9fb3fb

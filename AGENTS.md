@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.0.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.1.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -14,6 +14,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
 - `templates/` — engagement/bounty/report skeletons.
 - `modes/` — mode packs (yaml subset).
 - `techniques/` — hash-chained technique library + `LIBRARY.manifest`.
+- `tradecraft/` — proxychains/tor configs + egress/evasion docs.
+- `playbooks/` — phased methodologies (e.g. `recon-osint.md`).
 - `engagements/` — per-engagement working dirs (AUTH.md, GATES.md,
   scope.json, validated.json, `.auth/`, findings/, report/).
 - `tests/` — offline unittest/pytest suites.
@@ -36,6 +38,9 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   Never edit, truncate, or reorder it.
 - AUTH.md is written by the human principal only; `signature.body_hash`
   covers the body before the `signature:` line.
+- Egress: AUTH.md `source.egress` allowlist → `scope.py authorize
+  --egress` → runtool injects `proxychains4 -f tradecraft/*.conf`.
+  Manual proxy wrappers in argv are refused; never hand-wrap tools.
 - Exit codes for scope.py: 0 ok, 1 halted/no-validation, 2 out-of-scope,
   3 invalid authorization, 4 window closed/quiet hours, 5 ROE/gate
   denial, 6 resolution rebinding/ambiguous.
