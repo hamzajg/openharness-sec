@@ -203,6 +203,31 @@ class BlueprintTests(unittest.TestCase):
         rc, _, err = distill(repo, name="nope")
         self.assertEqual(rc, 2)
 
+    def test_chain_with_slugged_dirs_and_draft(self):
+        """Slugged B-NNN-slug dirs must chain: prev links + drafts ok."""
+        repo, _ = self._engagement()
+        distill(repo, slug="first-pass")
+        d1 = draft_dir()
+        fill_draft(d1 / "blueprint.md")
+        seal("B-001")
+        # second distill gets B-002; leave it as an unsealed draft
+        distill(repo, slug="second-pass")
+        dirs = sorted(bp.blueprints_root().glob("B-*"))
+        self.assertEqual(len(dirs), 2)
+        d2 = dirs[1]
+        fill_draft(d2 / "blueprint.md")
+        rc, _, err = seal("B-002")
+        self.assertEqual(rc, 0, err)
+        # third draft left unsealed must not break verify or head
+        distill(repo, slug="third-draft")
+        rc, out, _ = H.run(bp.main, ["--verify"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("OK", out)
+        m1 = (d1 / "meta.yaml").read_text()
+        m2 = (d2 / "meta.yaml").read_text()
+        self1 = re.search(r"^self: (\S+)", m1, re.M).group(1)
+        self.assertIn(f"prev: {self1}", m2)
+
     def test_list_empty_store(self):
         rc, out, _ = H.run(bp.main, ["--list"])
         self.assertEqual(rc, 0)

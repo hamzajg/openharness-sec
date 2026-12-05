@@ -77,14 +77,18 @@ def all_entries() -> list[dict]:
     order = man.get("entries") or []
     out, seen = [], set()
     for bid in order:
-        mp = root / bid / "meta.yaml"
-        if mp.exists():
-            try:
-                meta = C.parse_yaml_subset(mp.read_text()) or {}
-            except C.YamlSubsetError:
-                continue
-            out.append({"dir": root / bid, "meta": meta})
-            seen.add(bid)
+        d = find_entry(bid)
+        if d is None or d.name in seen:
+            continue
+        mp = d / "meta.yaml"
+        if not mp.exists():
+            continue
+        try:
+            meta = C.parse_yaml_subset(mp.read_text()) or {}
+        except C.YamlSubsetError:
+            continue
+        out.append({"dir": d, "meta": meta})
+        seen.add(d.name)
     for d in sorted(root.iterdir()) if root.is_dir() else []:
         if d.is_dir() and d.name.startswith("B-") and d.name not in seen:
             mp = d / "meta.yaml"
@@ -98,8 +102,12 @@ def all_entries() -> list[dict]:
 
 
 def chain_head() -> str | None:
-    entries = all_entries()
-    return entries[-1]["meta"].get("self") if entries else None
+    """Self-hash of the last SEALED entry (drafts have no self)."""
+    for e in reversed(all_entries()):
+        s = e["meta"].get("self")
+        if s:
+            return s
+    return None
 
 
 def next_id() -> str:
@@ -107,8 +115,9 @@ def next_id() -> str:
     root = blueprints_root()
     if root.is_dir():
         for d in root.iterdir():
-            if d.is_dir() and re.match(r"^B-\d{3}$", d.name):
-                n = max(n, int(d.name[2:]) + 1)
+            m = re.match(r"^B-(\d{3})", d.name)
+            if d.is_dir() and m:
+                n = max(n, int(m.group(1)) + 1)
     return f"B-{n:03d}"
 
 
@@ -450,8 +459,9 @@ def cmd_verify(_args) -> int:
                 print(f"SELF HASH MISMATCH at {bid}", file=sys.stderr)
                 ok = False
             prev = meta.get("self")
-    if man.get("head") and entries and \
-            man["head"] != entries[-1]["meta"].get("self"):
+    sealed = [e for e in entries if e["meta"].get("self")]
+    if man.get("head") and sealed and \
+            man["head"] != sealed[-1]["meta"].get("self"):
         print("manifest head does not match last entry", file=sys.stderr)
         ok = False
     print("blueprint chain OK" if ok else "blueprint chain FAILED")
