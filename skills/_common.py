@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "1.1.0"
+SPEC_VERSION = "1.2.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -55,18 +55,24 @@ def mode_file(mode: str) -> Path:
     return code_root().joinpath("modes", f"{mode}.yaml")
 
 
-def engagements_root(repo_root: Path | None = None) -> Path:
+def pentest_root(repo_root: Path | None = None) -> Path:
+    """Pentest workspace root inside a target repo (sources/<repo>/pentest).
+
+    repo_root=None -> the toolkit checkout itself (pentest/ at toolkit
+    root, used for self-tests and toolkit-local engagements).
+    """
     root = Path(repo_root) if repo_root else code_root()
-    return root / "engagements"
+    return root / "pentest"
 
 
 def techniques_root(repo_root: Path | None = None) -> Path:
+    """Per-target-repo technique library (<repo_root>/techniques)."""
     root = Path(repo_root) if repo_root else code_root()
     return root / "techniques"
 
 
 def engagement_dir(name: str, repo_root: Path | None = None) -> Path:
-    return engagements_root(repo_root) / name
+    return pentest_root(repo_root) / name
 
 
 # ---------------------------------------------------------------- hashes
@@ -957,13 +963,16 @@ def auth_allowed_egress(auth: dict) -> set[str]:
 def egress_conf_path(egress: str, repo_root: Path | None = None) -> Path | None:
     """Resolve the proxychains conf for an egress value.
 
+    Confs are toolkit building blocks — always under code_root()/
+    tradecraft/, never inside the target repo.
+
     tor -> tradecraft/proxychains-tor.conf
     proxy:<name> -> tradecraft/proxychains-<name>.conf
     direct -> None
     """
     if egress == EGRESS_DIRECT:
         return None
-    root = Path(repo_root) if repo_root else code_root()
+    root = code_root()
     if egress == "tor":
         return root / "tradecraft" / "proxychains-tor.conf"
     if egress.startswith("proxy:"):

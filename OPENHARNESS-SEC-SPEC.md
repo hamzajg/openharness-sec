@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.1.0
+**Version:** 1.2.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -63,26 +63,43 @@ Corollaries, each expanded in later sections:
 │   ├── findings.py                 # §6
 │   ├── reportgen.py                # §7
 │   ├── library.py                  # §8
+│   ├── scenarios.py                # SCENARIOS.md checklist (§2.1)
 │   └── oracle.py                   # §9
 ├── templates/
 │   ├── engagement/                 # AUTH.md, GATES.md templates per mode
 │   ├── bounty/<platform>.md        # platform report templates
 │   └── report/                     # report skeletons per mode
 ├── modes/                          # mode packs (§10)
-├── techniques/                     # T-<cat>-<nnn>/ entries
-├── tests/                          # offline suites (§11)
-└── engagements/<name>/             # per-engagement working dirs
-    ├── AUTH.md                     # authorization document
-    ├── GATES.md                    # gates + ROE section
-    ├── scope.json                  # parsed scope
-    ├── validated.json              # hash-chained validation record
-    ├── .auth/
-    │   ├── decisions.log           # append-only, hash-chained
-    │   ├── halted                  # kill-switch flag (present = halted)
-    │   └── signatures/
-    ├── findings/F-NNN-<type>-<slug>/
-    ├── report/                     # compiled output + manifest.yaml
-    └── blue/                       # (blueteam) telemetry inputs
+├── techniques/                     # toolkit-local T-<cat>-<nnn>/ entries
+├── tradecraft/                     # egress configs + evasion catalog
+├── playbooks/                      # phased methodologies
+└── tests/                          # offline suites (§11)
+```
+
+This repository holds **definitions, specs, and building blocks only**.
+Pentest working artifacts live in the target repo (e.g.
+`sources/<repo>/`), selected via `--repo-root`:
+
+```
+<target-repo>/                      # e.g. sources/example-lab/
+├── docker-compose.yml              # infra (operator-managed)
+├── techniques/                     # per-repo technique library (§8)
+│   └── LIBRARY.manifest
+└── pentest/
+    ├── INFRA.md                    # infra/topology spec
+    └── <name>/                     # per-engagement working dir
+        ├── AUTH.md                 # authorization document
+        ├── GATES.md                # gates + ROE section
+        ├── SCENARIOS.md            # test-case checklist
+        ├── scope.json              # parsed scope
+        ├── validated.json          # hash-chained validation record
+        ├── .auth/
+        │   ├── decisions.log       # append-only, hash-chained
+        │   ├── halted              # kill-switch flag (present = halted)
+        │   └── signatures/
+        ├── findings/F-NNN-<type>-<slug>/
+        ├── report/                 # compiled output + manifest.yaml
+        └── blue/                   # (blueteam) telemetry inputs
 ```
 
 ---
@@ -114,8 +131,12 @@ transitions are refusals.
 scaffold.py --name <name> --mode <mode> [--repo-root <path>]
 ```
 
-- Creates `engagements/<name>/` with AUTH.md, GATES.md, ROE section, and
+- Creates `<repo_root>/pentest/<name>/` (default repo_root = toolkit
+  checkout) with AUTH.md, GATES.md, ROE section, SCENARIOS.md, and
   `.auth/` skeleton from `templates/engagement/<mode>/`.
+- On first use of a `--repo-root`, seeds workspace artifacts:
+  `pentest/INFRA.md` (infra/topology spec) and `techniques/` +
+  `LIBRARY.manifest` (per-repo library).
 - Refuses if the engagement directory already exists (no silent reuse).
 - Emits a checklist of fields the human must fill before validate.
 - Records scaffold event (timestamp, mode, template hash) into
@@ -312,7 +333,7 @@ runtool.py --engagement <name> --decision <decision_id> -- <tool> [args...]
   expired since the decision).
 - Enforces §4.5 limits itself.
 - Captures stdout/stderr/exit code into
-  `engagements/<name>/.auth/runs/<decision_id>/<ts>/` with hashes.
+  `pentest/<name>/.auth/runs/<decision_id>/<ts>/` with hashes.
 - Refuses: unknown decision_id, decision already fully consumed
   (one-shot decisions), halted flag, class mismatch between decision
   and tool mapping.
@@ -635,6 +656,7 @@ tests block release; there is no waiver path.
 | test_findings.py | lifecycle transition legality; evidence-chain requirement; hand-edit detection; quarantine flow; redaction preflight refusals |
 | test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" presence |
 | test_library.py | missing-## Signals refusal; sanitization completeness; hash-chain verification; reuse counter |
+| test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
 | test_oracle.py | halt immediacy; report-only exception; agent self-clear refusal; authorized-human clear |
 
 ---
@@ -648,7 +670,7 @@ tests block release; there is no waiver path.
   target "looks like it should be in scope."
 - Never delete or edit decisions.log, findings in verified+ states,
   or validated.json — supersede and append only.
-- Never include unredacted client data outside `engagements/<name>/`.
+- Never include unredacted client data outside `pentest/<name>/`.
 - Never write a report section claim without an id citation.
 - Never proceed past a failed test, failed preflight, or failed build.
 - On ambiguity between speed and the contract, always choose the
@@ -690,7 +712,17 @@ they were produced under.
   `--egress` flag on `scope.py authorize` and `egress` field on
   decisions (§4.2); runtool proxychains injection and manual-wrapper
   refusal (§4.7); `tradecraft/` and `playbooks/` directories. Existing
-  engagements remain valid — absent `source.egress` means `direct` only.
+  pentest engagements remain valid — absent `source.egress` means
+  `direct` only.
+- **1.2.0**: engagement working dirs moved from `engagements/<name>/`
+  to `<target-repo>/pentest/<name>/` via `--repo-root`; the toolkit
+  repo now holds definitions/building blocks only. New artifacts:
+  `pentest/INFRA.md` (infra/topology spec) and per-engagement
+  `SCENARIOS.md` test-case checklist (`skills/scenarios.py`).
+  Technique libraries are per-target-repo (`<repo_root>/techniques/`).
+  Engagement internals (AUTH/GATES/.auth/findings/report formats) are
+  unchanged — existing validated.json and decisions.log remain valid;
+  only the container directory was renamed.
 
 ---
 

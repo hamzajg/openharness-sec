@@ -78,7 +78,30 @@ def main(argv=None) -> int:
         "spec_version": C.SPEC_VERSION,
     })
 
+    # seed workspace-level artifacts inside the target repo (spec 1.2.0):
+    # pentest/INFRA.md infra/topology spec + per-repo techniques library
+    ws_root = Path(args.repo_root) if args.repo_root else C.code_root()
+    pentest_dir = ws_root / "pentest"
+    infra_tpl = C.template_file("pentest", "INFRA.md")
+    infra_dst = pentest_dir / "INFRA.md"
+    if infra_tpl.exists() and not infra_dst.exists():
+        pentest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(infra_tpl, infra_dst)
+    tech_dir = ws_root / "techniques"
+    man_dst = tech_dir / "LIBRARY.manifest"
+    if not man_dst.exists():
+        tech_dir.mkdir(parents=True, exist_ok=True)
+        man_dst.write_text(
+            "# LIBRARY.manifest — chain head for the technique library\n"
+            "# entries: ordered list of technique ids (T-<CAT>-<nnn>)\n"
+            "# head: self-hash of the last entry's meta.yaml\n"
+            f"entries: []\nhead: null\nspec_version: {C.SPEC_VERSION}\n",
+            encoding="utf-8")
+
     print(f"scaffolded {eng_dir}")
+    if args.repo_root:
+        print(f"workspace: {ws_root} (pentest/ + techniques/ are"
+              " repo-local)")
     print("\nBefore validate, the human principal must fill in AUTH.md:")
     print("  [ ] principal            — full legal name (not a role)")
     print("  [ ] organization")
@@ -90,7 +113,8 @@ def main(argv=None) -> int:
     print("\nThen review GATES.md ## ROE (denials, gates, rate limits,"
           " quiet hours). Only the principal may edit GATES.md — any"
           " edit invalidates validated.json.")
-    print(f"\nNext: python3 skills/scope.py --engagement {args.name}"
+    rr = f" --repo-root {args.repo_root}" if args.repo_root else ""
+    print(f"\nNext: python3 skills/scope.py --engagement {args.name}{rr}"
           " --action=validate")
     return 0
 

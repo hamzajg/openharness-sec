@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.1.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.2.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -13,20 +13,26 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   redaction patterns, tool→class map.
 - `templates/` — engagement/bounty/report skeletons.
 - `modes/` — mode packs (yaml subset).
-- `techniques/` — hash-chained technique library + `LIBRARY.manifest`.
+- `techniques/` — toolkit-local hash-chained library +
+  `LIBRARY.manifest`; each target repo gets its own `techniques/` +
+  manifest (per-repo knowledge, spec 1.2.0).
 - `tradecraft/` — proxychains/tor configs + egress/evasion docs.
 - `playbooks/` — phased methodologies (e.g. `recon-osint.md`).
-- `engagements/` — per-engagement working dirs (AUTH.md, GATES.md,
-  scope.json, validated.json, `.auth/`, findings/, report/).
+- `pentest/` — toolkit-local engagements only; real engagements live
+  in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
+  GATES.md, SCENARIOS.md, scope.json, validated.json, `.auth/`,
+  findings/, report/). `sources/` itself is gitignored.
 - `tests/` — offline unittest/pytest suites.
 
 ## Commands
 
 - Tests: `python3 -m pytest tests/ -q` (or `python3 -m unittest`)
 - Skill smoke: `python3 skills/<name>.py --help` must exit 0
-- All skills accept `--repo-root <path>` to relocate `engagements/` and
-  `techniques/` (tests use temp dirs); templates/modes/SELF always read
-  from the toolkit checkout.
+- All skills accept `--repo-root <path>` pointing at the **target
+  repo** — engagements resolve to `<repo>/pentest/<name>/` and the
+  technique library to `<repo>/techniques/` (tests use temp dirs);
+  templates/modes/SELF/tradecraft always read from the toolkit
+  checkout.
 
 ## Conventions
 

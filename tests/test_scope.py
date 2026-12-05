@@ -131,7 +131,7 @@ class TestWindowAndHalt(ScopeBase):
     def test_no_validated_json(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
-            eng = Path(d) / "engagements" / "ghost"
+            eng = Path(d) / "pentest" / "ghost"
             eng.mkdir(parents=True)
             rc, _, _ = H.authorize("ghost", Path(d), "10.0.0.1", "scan")
             self.assertEqual(rc, 1)

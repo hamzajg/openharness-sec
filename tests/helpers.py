@@ -82,7 +82,7 @@ def make_engagement(tmp_path, name="eng-test", mode="assessment",
                        ["--name", name, "--mode", mode,
                         "--repo-root", rr])
     assert rc == 0, f"scaffold failed: {err}"
-    eng = Path(rr) / "engagements" / name
+    eng = Path(rr) / "pentest" / name
     ak = auth_kwargs or {}
     (eng / "AUTH.md").write_text(auth_text(name=name, mode=mode, **ak))
     if gates_roe:

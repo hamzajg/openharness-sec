@@ -1,0 +1,84 @@
+"""test_scenarios.py — SCENARIOS.md checklist suite. Offline."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import helpers as H
+import scenarios as SC
+
+
+class ScenarioBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.eng = H.make_engagement(self.tmp)
+        self.name = "eng-test"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+
+class TestScenarios(ScenarioBase):
+    def test_scenarios_file_seeded(self):
+        p = self.eng / "SCENARIOS.md"
+        self.assertTrue(p.exists())
+        self.assertIn("S-01", p.read_text())
+
+    def test_list_and_status(self):
+        rc, out, _ = H.run(SC.main,
+                           ["--engagement", self.name,
+                            "--repo-root", str(self.tmp), "--list"])
+        self.assertEqual(rc, 0)
+        self.assertIn("S-06", out)
+        rc, out, _ = H.run(SC.main,
+                           ["--engagement", self.name,
+                            "--repo-root", str(self.tmp), "--status"])
+        self.assertEqual(rc, 0)
+        self.assertIn("0/", out)
+
+    def test_check_flips_and_links_finding(self):
+        rc, out, err = H.run(
+            SC.main,
+            ["--engagement", self.name, "--repo-root", str(self.tmp),
+             "--check", "S-06",
+             "--finding", "F-001-vuln-sqli", "--note", "verified"])
+        self.assertEqual(rc, 0, err)
+        text = (self.eng / "SCENARIOS.md").read_text()
+        self.assertIn("- [x] S-06", text)
+        self.assertIn("F-001-vuln-sqli", text)
+        # S-1 must not collide with S-10 etc (exact id match)
+        rc, _, err = H.run(
+            SC.main,
+            ["--engagement", self.name, "--repo-root", str(self.tmp),
+             "--check", "S-99"])
+        self.assertEqual(rc, 2)
+
+    def test_status_counts_checked(self):
+        H.run(SC.main,
+              ["--engagement", self.name, "--repo-root", str(self.tmp),
+               "--check", "S-01"])
+        H.run(SC.main,
+              ["--engagement", self.name, "--repo-root", str(self.tmp),
+               "--check", "S-02"])
+        rc, out, _ = H.run(SC.main,
+                           ["--engagement", self.name,
+                            "--repo-root", str(self.tmp), "--status"])
+        self.assertIn("2/", out)
+
+
+class TestWorkspaceSeeding(ScenarioBase):
+    def test_repo_root_seeds_infra_and_library(self):
+        # make_engagement used tmp as repo_root -> pentest/ + techniques/
+        self.assertTrue((self.tmp / "pentest" / "INFRA.md").exists())
+        man = self.tmp / "techniques" / "LIBRARY.manifest"
+        self.assertTrue(man.exists())
+        self.assertIn("entries: []", man.read_text())
+
+    def test_engagement_lives_under_pentest(self):
+        self.assertTrue((self.tmp / "pentest" / "eng-test").is_dir())
+        self.assertFalse((self.tmp / "engagements").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

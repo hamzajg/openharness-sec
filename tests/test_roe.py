@@ -32,7 +32,7 @@ class TestFailClosed(RoeBase):
         rr = str(self.tmp)
         H.run(scaffold.main, ["--name", "eng-noroe", "--mode",
                               "assessment", "--repo-root", rr])
-        eng = self.tmp / "engagements" / "eng-noroe"
+        eng = self.tmp / "pentest" / "eng-noroe"
         (eng / "AUTH.md").write_text(H.auth_text(name="eng-noroe"))
         (eng / "GATES.md").write_text("# GATES.md\n\n(no ROE section)\n")
         rc, _, _ = H.run(S.main, ["--engagement", "eng-noroe",
@@ -149,7 +149,7 @@ class TestRateQuietNoise(RoeBase):
                           "--repo-root", str(self.tmp),
                           "--decision", did, "--", "true"])
         self.assertEqual(rc, 0)
-        metas = list((self.tmp / "engagements" / "eng-rl" / ".auth"
+        metas = list((self.tmp / "pentest" / "eng-rl" / ".auth"
                       / "runs" / did).glob("*/meta.json"))
         meta = json.loads(metas[0].read_text())
         self.assertEqual(meta["rate_per_second"], 60.0)

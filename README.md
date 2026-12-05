@@ -67,16 +67,32 @@ Everything else in this toolkit exists to serve that principle:
 ├── modes/ # mode packs (assessment, redteam, bounty, ctf, blueteam)
 ├── tradecraft/ # egress configs: proxychains-tor.conf, torrc, matrices
 ├── playbooks/ # phased methodologies (recon-osint.md)
-├── techniques/ # technique library (T--/)
-└── engagements// # per-engagement working directories
-├── AUTH.md # authorization document (human-readable)
-├── GATES.md # gates + ROE section (machine-parsed)
-├── scope.json # parsed scope: allow/deny, windows, identities
-├── validated.json # hash-chained validation record
-├── .auth/ # signatures, decisions.log, halted flag
-├── findings/ # F-NNN--/ directories
-├── report/ # compiled output + manifest.yaml
-└── blue/ # (blueteam mode) telemetry inputs
+├── techniques/ # toolkit-local technique library (T--/)
+├── tradecraft/ # egress configs + evasion catalog
+├── playbooks/ # phased methodologies (recon-osint.md)
+└── tests/ # offline test suites
+```
+
+This repo holds **definitions, specs, and building blocks only**.
+Pentest working artifacts live in the target repo under `sources/`
+(or any `--repo-root`):
+
+```
+sources/<repo>/                  # e.g. sources/example-lab/
+├── docker-compose.yml           # infra (operator-managed)
+├── techniques/                  # per-repo technique library
+│   └── LIBRARY.manifest
+└── pentest/
+    ├── INFRA.md                 # infra/topology spec
+    └── <name>/                  # per-engagement working dir
+        ├── AUTH.md              # authorization document
+        ├── GATES.md             # gates + ROE section
+        ├── SCENARIOS.md         # test-case checklist
+        ├── scope.json           # parsed scope
+        ├── validated.json       # hash-chained validation record
+        ├── .auth/               # signatures, decisions.log, halted
+        ├── findings/            # F-NNN-<type>-<slug>/ directories
+        └── report/              # compiled output + manifest.yaml
 
 
 ---
@@ -112,12 +128,19 @@ closed.
 
 ## Quick start
 
-### 1. Scaffold an engagement
+### 1. Scaffold an engagement (inside a target repo)
 
 ```bash
-python skills/scaffold.py --name acme-pt-2025 --mode assessment
-Creates engagements/acme-pt-2025/ with AUTH.md, GATES.md, and ROE
-section templates. Fill in AUTH.md and GATES.md before validating.
+python skills/scaffold.py --name acme-pt-2025 --mode assessment \
+    --repo-root sources/acme-target
+```
+
+Creates `sources/acme-target/pentest/acme-pt-2025/` with AUTH.md,
+GATES.md, ROE section, and SCENARIOS.md templates — plus seeds
+`pentest/INFRA.md` and `techniques/LIBRARY.manifest` in the target
+repo on first use. Fill in AUTH.md (agent drafts, human signs) and
+GATES.md before validating. Every subsequent skill call needs the
+same `--repo-root sources/acme-target` (omitted below for brevity).
 
 2. Validate authorization
 python skills/scope.py --engagement acme-pt-2025 --action=validate
@@ -168,9 +191,27 @@ Reads reported-state findings only. Untraceable claims are hard
 failures. Output hash recorded in report/manifest.yaml.
 
 7. Deposit techniques (engagement close)
-python skills/library.py --ingest engagements/acme-pt-2025
-Sanitizes, hash-chains, and appends technique entries. Entries missing
-## Signals (blue-team perspective) are refused.
+python skills/library.py --ingest acme-pt-2025 \
+    --repo-root sources/acme-target
+Sanitizes, hash-chains, and appends technique entries to the target
+repo's own `techniques/` library. Entries missing ## Signals
+(blue-team perspective) are refused.
+
+### Scenario tracking
+
+`pentest/<name>/SCENARIOS.md` is the seeded test-case checklist
+(OWASP Top 10 coverage for assessment, objective chains for redteam,
+etc.). Track progress:
+
+```bash
+python skills/scenarios.py --engagement acme-pt-2025 \
+    --repo-root sources/acme-target --status
+python skills/scenarios.py --engagement acme-pt-2025 \
+    --repo-root sources/acme-target --check S-06 \
+    --finding F-001-vuln-sqli
+```
+
+Unchecked items at report time belong in "What was NOT tested".
 
 Kill switch
 Immediate halt of all target-touching activity:
@@ -231,6 +272,7 @@ test_findings.py	lifecycle transitions, evidence chain, redaction preflight, CVS
 test_reportgen.py	traceability, skeleton order, redaction residual, rebuild hash-match
 test_library.py	ingest lint, hash chain integrity, sanitization, reuse counters
 test_egress.py	egress allowlist, proxychains injection, wrapper refusal
+test_scenarios.py	SCENARIOS.md checklist, pentest/ + workspace seeding
 Safety posture summary
 Fail closed everywhere. Absence of a rule = denial.
 Files over memory. Nothing is authorized by what the agent "knows"
@@ -253,7 +295,7 @@ designed to make unauthorized use fail loudly — but responsibility for
 compliance remains with the operator.
 
 
-Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.1.0 — normative; where any other
+Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.2.0 — normative; where any other
 document conflicts, the spec wins. See `CONTRACTS.md` for the derived
 contract summary and `AGENTS.md` for build/test commands.
 
