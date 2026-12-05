@@ -287,7 +287,6 @@ def cmd_distill(args) -> int:
 
 - mode: {data['mode'] or 'unknown'}
 - spec_version: {C.SPEC_VERSION}
-- source_engagement: {eng_dir.name}
 - source_repo_hash: {repo_hash}
 - distilled_at: {C.iso_now()}
 """
@@ -299,7 +298,6 @@ def cmd_distill(args) -> int:
         "mitre": sorted({f["mitre"] for f in data["findings"]
                          if f["mitre"]}),
         "created": C.iso_now(),
-        "source_engagement": eng_dir.name,
         "source_repo_hash": repo_hash,
         "reuse_count": 0,
     }

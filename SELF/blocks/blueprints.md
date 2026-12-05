@@ -62,10 +62,11 @@ blocks sealing.
 ## Sanitization is the hard gate
 
 A blueprint must be repo-agnostic. Provenance records only:
-mode, spec_version, `source_engagement` (the operator's engagement
-label), `source_repo_hash` (sha256 of the repo path — traceable
-without naming it), and `distilled_at`. No repo names, hostnames,
-IPs, client identifiers, or payload exact-bytes in content.
+mode, spec_version, `source_repo_hash` (sha256 of the repo path —
+traceable without naming it), and `distilled_at`. Engagement names
+are likewise forbidden — they typically embed the target identity.
+No repo names, hostnames, IPs, client identifiers, or payload
+exact-bytes in content.
 
 ## Consumption — advisory only
 

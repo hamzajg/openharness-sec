@@ -49,7 +49,7 @@ function BlueprintView({ id }: { id: string }) {
         <SectionTitle>Provenance</SectionTitle>
         <dl className="grid gap-x-6 gap-y-1 font-mono text-xs text-ink-mute sm:grid-cols-2">
           <div>spec_version: {String(meta.spec_version ?? '—')}</div>
-          <div>source_engagement: {String(meta.source_engagement ?? '—')}</div>
+          <div>created: {String(meta.created ?? '—')}</div>
           <div className="sm:col-span-2 break-all">
             source_repo_hash: {String(meta.source_repo_hash ?? '—')}
           </div>

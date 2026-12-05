@@ -73,6 +73,5 @@ file-serving endpoint as a filter-bypass candidate.
 
 - mode: assessment
 - spec_version: 1.3.0
-- source_engagement: example-engagement
 - source_repo_hash: 1dade4dd676327bb4d60aeb025f49e3832f619574e6e7119de4237195cdeede6
 - distilled_at: 2026-12-05T16:42:00Z

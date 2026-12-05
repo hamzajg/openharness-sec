@@ -161,14 +161,15 @@ class BlueprintTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("OK", out)
 
-    def test_provenance_engagement_label_allowed(self):
-        """source_engagement in ## Provenance must not self-refuse."""
+    def test_no_engagement_label_in_output(self):
+        """Provenance/meta must not carry the engagement name."""
         repo, _ = self._engagement()
         distill(repo)
         d = draft_dir()
-        fill_draft(d / "blueprint.md")
-        rc, _, err = seal("B-001")
-        self.assertEqual(rc, 0, err)
+        text = (d / "blueprint.md").read_text()
+        self.assertNotIn("eng-test", text)
+        meta = (d / "meta.yaml").read_text()
+        self.assertNotIn("source_engagement", meta)
 
     def test_suggest_advisory_ranking(self):
         repo, _ = self._engagement()

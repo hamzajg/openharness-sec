@@ -614,8 +614,8 @@ pre-sanitized); the agent writes the tactical narrative; `--seal`
 refuses TODO sections and any residual target-specific material
 (IPs, scope hosts, repo/engagement identifiers, secrets) before
 hash-chaining into `BLUEPRINTS.manifest`. Provenance records mode,
-spec_version, engagement label, and `source_repo_hash` — never repo
-names or hostnames.
+spec_version, `source_repo_hash`, and distill timestamp — never repo
+names, hostnames, or engagement labels.
 
 `blueprint.py --suggest <keywords>` is advisory only: it informs
 assessment design but never authorizes, never bypasses scope.py, and
