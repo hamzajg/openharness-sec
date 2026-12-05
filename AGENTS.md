@@ -1,14 +1,15 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.2.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.3.0 (normative; wins all conflicts).
 
 ## Layout
 
 - `skills/` — stdlib-only Python CLIs. `_common.py` is shared internals
   (hash chains, YAML-subset parser, redaction). Public skills:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
-  `findings.py`, `reportgen.py`, `library.py`, `oracle.py`.
+  `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
+  `scenarios.py`, `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
 - `templates/` — engagement/bounty/report skeletons.
@@ -18,6 +19,12 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   manifest (per-repo knowledge, spec 1.2.0).
 - `tradecraft/` — proxychains/tor configs + egress/evasion docs.
 - `playbooks/` — phased methodologies (e.g. `recon-osint.md`).
+- `blueprints/` — toolkit-level learning: sanitized, hash-chained
+  `B-NNN-<slug>/` engagement-pattern entries + `BLUEPRINTS.manifest`
+  (spec §8.4). Distill from a finished engagement, write the
+  narrative, `--seal` (refuses TODOs and target-specific residuals;
+  draft-only `draft-tokens.txt` blocklist is deleted at seal).
+  `--suggest` is advisory only — never authorizes anything.
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
   GATES.md, SCENARIOS.md, scope.json, validated.json, `.auth/`,

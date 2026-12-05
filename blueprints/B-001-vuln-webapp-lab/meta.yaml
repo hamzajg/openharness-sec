@@ -1,0 +1,12 @@
+id: B-001
+slug: vuln-webapp-lab
+archetype: Dockerized intentionally-vulnerable web app assessment
+mode: assessment
+mitre: [T1190, T1595.003]
+created: "2026-12-05T16:42:00Z"
+source_engagement: example-engagement
+source_repo_hash: 1dade4dd676327bb4d60aeb025f49e3832f619574e6e7119de4237195cdeede6
+reuse_count: 0
+prev: null
+sealed_at: "2026-12-05T16:42:23Z"
+self: f7de16f2449893dc6f697abdd5e7219e5ccea76eb8051e811af5a0c2e3ad2c8d

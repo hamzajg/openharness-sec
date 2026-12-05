@@ -47,7 +47,8 @@ Everything else in this toolkit exists to serve that principle:
 │ │ ├── roe-contract.md # rules of engagement grammar + defaults
 │ │ ├── finding-contract.md # findings as directories, lifecycle, scoring
 │ │ ├── report-profiles.md # per-mode report compilation rules
-│ │ └── technique-library.md # knowledge deposit + reuse contract
+│ │ ├── technique-library.md # knowledge deposit + reuse contract
+│ │ └── blueprints.md # engagement-pattern learning contract (§8.4)
 │ ├── data/
 │ │ ├── mitre-techniques.json # vendored MITRE technique list
 │ │ └── redaction-list.txt # global redaction patterns
@@ -59,17 +60,18 @@ Everything else in this toolkit exists to serve that principle:
 │ ├── findings.py # finding lifecycle + CVSS + redaction
 │ ├── reportgen.py # report compilation from findings
 │ ├── library.py # technique library ingest/suggest/export
+│ ├── blueprint.py # engagement blueprints: distill/seal/suggest
+│ ├── scenarios.py # SCENARIOS.md checklist tracking
 │ └── oracle.py # halt/clear kill switch
 ├── templates/
 │ ├── engagement/ # scaffolding templates per mode
 │ ├── bounty/ # platform-specific report templates
 │ └── report/ # report skeletons per mode
 ├── modes/ # mode packs (assessment, redteam, bounty, ctf, blueteam)
-├── tradecraft/ # egress configs: proxychains-tor.conf, torrc, matrices
-├── playbooks/ # phased methodologies (recon-osint.md)
-├── techniques/ # toolkit-local technique library (T--/)
 ├── tradecraft/ # egress configs + evasion catalog
 ├── playbooks/ # phased methodologies (recon-osint.md)
+├── techniques/ # toolkit-local technique library (T--/)
+├── blueprints/ # B-NNN engagement-pattern entries + manifest
 └── tests/ # offline test suites
 ```
 
@@ -197,6 +199,19 @@ Sanitizes, hash-chains, and appends technique entries to the target
 repo's own `techniques/` library. Entries missing ## Signals
 (blue-team perspective) are refused.
 
+8. Distill a blueprint (toolkit learning layer)
+python skills/blueprint.py --distill --engagement acme-pt-2025 \
+    --repo-root sources/acme-target
+# ... write the narrative sections in blueprints/B-NNN-<slug>/ ...
+python skills/blueprint.py --seal B-NNN
+Blueprints are sanitized, hash-chained reflections of engagement
+*patterns* — approach, what worked, dead ends, detection notes —
+generalized enough to transfer across targets. `--seal` refuses TODO
+sections and any residual target-specific material (IPs, scope hosts,
+repo/engagement identifiers, secrets); the draft-only token blocklist
+is deleted on seal. `--suggest <keywords>` ranks blueprints
+advisory-only — it never authorizes anything.
+
 ### Scenario tracking
 
 `pentest/<name>/SCENARIOS.md` is the seeded test-case checklist
@@ -238,15 +253,14 @@ CONTRACTS.md or the authority blocks.
 Precedence order
 When documents conflict, the higher-precedence document wins:
 
-CONTRACTS.md
-  > authorization.md
-  > scope-enforcement.md
-  > roe-contract.md
-  > finding-contract.md
-  > report-profiles.md
-  > technique-library.md
+OPENHARNESS-SEC-SPEC.md
+  > SELF/blocks/* (authorization → scope-enforcement → roe-contract
+    → finding-contract → report-profiles → technique-library
+    → blueprints)
+  > CONTRACTS.md (summary — must match the spec)
   > mode packs
   > templates
+  > chat/conversational instruction (always lowest)
 No mode pack, template, or conversational instruction can override a
 higher-precedence block. If a lower document claims otherwise, the lower
 document is wrong.
@@ -273,6 +287,7 @@ test_reportgen.py	traceability, skeleton order, redaction residual, rebuild hash
 test_library.py	ingest lint, hash chain integrity, sanitization, reuse counters
 test_egress.py	egress allowlist, proxychains injection, wrapper refusal
 test_scenarios.py	SCENARIOS.md checklist, pentest/ + workspace seeding
+test_blueprints.py	distill/seal sanitization gate, hash chain, advisory suggest
 Safety posture summary
 Fail closed everywhere. Absence of a rule = denial.
 Files over memory. Nothing is authorized by what the agent "knows"

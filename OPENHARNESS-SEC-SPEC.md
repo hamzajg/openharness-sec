@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -52,7 +52,8 @@ Corollaries, each expanded in later sections:
 │   │   ├── roe-contract.md         # §5
 │   │   ├── finding-contract.md     # §6
 │   │   ├── report-profiles.md      # §7
-│   │   └── technique-library.md    # §8
+│   │   ├── technique-library.md    # §8
+│   │   └── blueprints.md           # §8.4
 │   └── data/
 │       ├── mitre-techniques.json   # vendored MITRE technique list
 │       └── redaction-list.txt      # global redaction patterns
@@ -63,6 +64,7 @@ Corollaries, each expanded in later sections:
 │   ├── findings.py                 # §6
 │   ├── reportgen.py                # §7
 │   ├── library.py                  # §8
+│   ├── blueprint.py                # §8.4
 │   ├── scenarios.py                # SCENARIOS.md checklist (§2.1)
 │   └── oracle.py                   # §9
 ├── templates/
@@ -71,6 +73,7 @@ Corollaries, each expanded in later sections:
 │   └── report/                     # report skeletons per mode
 ├── modes/                          # mode packs (§10)
 ├── techniques/                     # toolkit-local T-<cat>-<nnn>/ entries
+├── blueprints/                     # B-NNN engagement-pattern entries (§8.4)
 ├── tradecraft/                     # egress configs + evasion catalog
 ├── playbooks/                      # phased methodologies
 └── tests/                          # offline suites (§11)
@@ -592,6 +595,32 @@ bypass scope.py, and never inject tool calls. Using a suggested
 technique still requires its own authorize decision. Suggested entries
 used in an engagement get their reuse_count incremented at close.
 
+### 8.4 Engagement blueprints
+
+Blueprints are the toolkit-level learning layer: sanitized,
+hash-chained reflections of engagement *patterns* — approach, what
+worked, dead ends, detection notes — generalized enough to transfer
+across targets. Per SELF/blocks/blueprints.md:
+
+```
+blueprints/
+├── BLUEPRINTS.manifest
+└── B-NNN-<slug>/{blueprint.md, meta.yaml}
+```
+
+Lifecycle: `blueprint.py --distill --engagement <name> --repo-root
+<repo>` drafts from `pentest/<name>/` artifacts (data-derived fields
+pre-sanitized); the agent writes the tactical narrative; `--seal`
+refuses TODO sections and any residual target-specific material
+(IPs, scope hosts, repo/engagement identifiers, secrets) before
+hash-chaining into `BLUEPRINTS.manifest`. Provenance records mode,
+spec_version, engagement label, and `source_repo_hash` — never repo
+names or hostnames.
+
+`blueprint.py --suggest <keywords>` is advisory only: it informs
+assessment design but never authorizes, never bypasses scope.py, and
+never injects tool calls.
+
 ---
 
 ## 9. Oracle — kill switch (oracle.py)
@@ -688,7 +717,8 @@ tests block release; there is no waiver path.
 ```
 OPENHARNESS-SEC-SPEC.md (this file)
   > SELF/blocks/* (in listed order: authorization, scope-enforcement,
-    roe-contract, finding-contract, report-profiles, technique-library)
+    roe-contract, finding-contract, report-profiles, technique-library,
+    blueprints)
   > CONTRACTS.md (summary only — must match this file)
   > mode packs
   > templates
@@ -723,6 +753,10 @@ they were produced under.
   Engagement internals (AUTH/GATES/.auth/findings/report formats) are
   unchanged — existing validated.json and decisions.log remain valid;
   only the container directory was renamed.
+- **1.3.0** (additive): `blueprints/` store + `skills/blueprint.py`
+  distill→seal flow + `SELF/blocks/blueprints.md` (§8.4) — sanitized,
+  hash-chained engagement-pattern learning at toolkit level;
+  `--suggest` advisory only. Engagement and library formats unchanged.
 
 ---
 
