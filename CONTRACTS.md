@@ -24,18 +24,24 @@ derived summary only — where it conflicts with the spec, the spec wins.
 | `SELF/data/redaction-list.txt` | global redaction regexes applied before export |
 | `SELF/data/tool-classes.json` | tool basename → action-class map for runtool |
 
-## Shared contracts (vendored from openharness)
+## Shared contracts (upstream openharness)
 
-| Contract | File | Status |
-|---|---|---|
-| Gates | `SELF/blocks/gates.md` | not yet vendored — sec GATES.md files carry their own `## ROE` section per spec §5 |
-| Evidence bundles | `SELF/blocks/evidence-bundle.md` | not yet vendored — evidence format owned by `finding-contract.md` §6 |
-| Loop format | `SELF/blocks/loop.md` | not yet vendored — n/a to engagement lifecycle |
-| Audit verdicts | `SELF/blocks/audit-verdicts.md` | not yet vendored — audit events append to `decisions.log` |
+The upstream `SELF/blocks/` contracts (`delivery-loop.md`, `evidence.md`,
+`delivery-audit.md`) govern the ship-loop/evidence-bundle machinery and
+do not apply to engagement lifecycle. Sec implements the equivalent
+invariants natively:
 
-If vendored later, re-vendor verbatim, bump status, and note any local
-deviations. Deviations must be additive (sec adds constraints, never
-relaxes shared ones).
+| Upstream concern | Sec equivalent |
+|---|---|
+| evidence bundles / hash manifests (evidence.md) | `finding-contract.md` §6 — evidence dirs with sha256 `.meta`, `decisions.log` digest in `manifest.yaml` |
+| gates / loop state (delivery-loop.md) | `roe-contract.md` §5 — ROE grammar, human gates, quiet hours; lifecycle in spec §2 |
+| audit verdicts (delivery-audit.md) | append-only hash-chained `decisions.log` audit events (`finding-audit`, `refused`, `halt`, `clear`) |
+
+If a genuinely shared contract is vendored later, copy it verbatim into
+`SELF/blocks/`, bump the status column, and note any local deviations.
+Deviations must be additive (sec adds constraints, never relaxes
+shared ones). Do not vendor ship-loop-specific blocks — they would
+conflict with the engagement lifecycle in spec §2.
 
 ## Precedence (spec §13)
 
