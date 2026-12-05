@@ -4,7 +4,7 @@
   findings.py --engagement <name> --new --id F-001 --type vul \
       --severity high --slug "short-slug"
   findings.py --engagement <name> --add-evidence F-001 \
-      --decision d-0007 --tool nmap --file <path>
+      --decision d-0007 --tool nmap --file <path> [--note "why"]
   findings.py --engagement <name> --verify F-001 [--cvss-vector V] \
       [--cvss-score N] [--cvss-reason "..."]
   findings.py --engagement <name> --supersede F-001 --by F-002
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -108,6 +109,20 @@ def valid_decision(eng_dir: Path, decision_id: str) -> bool:
     rec = C.find_decision(eng_dir, decision_id)
     return bool(rec and rec.get("action") == "authorize"
                 and rec.get("result") == "allowed")
+
+
+def run_meta_for(eng_dir: Path, decision_id: str) -> dict:
+    """Latest runtool meta.json for a decision (argv/exec_argv/exit)."""
+    rdir = Path(eng_dir) / ".auth" / "runs" / decision_id
+    if not rdir.is_dir():
+        return {}
+    metas = sorted(rdir.glob("*/meta.json"))
+    if not metas:
+        return {}
+    try:
+        return C.read_json(metas[-1]) or {}
+    except Exception:
+        return {}
 
 
 def next_evidence_id(fdir: Path) -> str:
@@ -205,6 +220,9 @@ def cmd_add_evidence(args) -> int:
     edir.mkdir(parents=True, exist_ok=True)
     dest = edir / src.name
     shutil.copy2(src, dest)
+    rm = run_meta_for(eng_dir, args.decision)
+    exec_argv = rm.get("exec_argv") or rm.get("argv") or []
+    command = shlex.join([str(a) for a in exec_argv])
     emeta = {
         "evidence_id": eid,
         "decision_id": args.decision,
@@ -213,7 +231,27 @@ def cmd_add_evidence(args) -> int:
         "sha256": C.sha256_file(dest),
         "source": str(src),
         "file": src.name,
+        "command": command,
+        "argv": [str(a) for a in exec_argv],
+        "egress": str(rm.get("egress") or ""),
+        "exit_code": rm.get("exit_code"),
+        "elapsed_seconds": rm.get("elapsed_seconds"),
+        "note": args.note or "",
     }
+    # command.txt rides inside the evidence bundle so the executed CLI
+    # (with explanation) is preserved alongside the artifact itself.
+    note = args.note or ""
+    cmd_txt = [
+        f"# evidence {eid} — decision {args.decision}",
+        f"tool: {args.tool or '?'}   egress: {emeta['egress'] or '?'}",
+        f"exit_code: {emeta['exit_code']}   "
+        f"elapsed: {emeta['elapsed_seconds']}s",
+    ]
+    if note:
+        cmd_txt += ["", f"# {note}"]
+    cmd_txt += ["", f"$ {command}"]
+    (edir / "command.txt").write_text("\n".join(cmd_txt) + "\n",
+                                     encoding="utf-8")
     C.write_json(fdir / "evidence" / f"{eid}.meta", emeta)
     meta.setdefault("author", [])
     if args.decision not in meta["author"]:
@@ -394,6 +432,9 @@ def main(argv=None) -> int:
     ap.add_argument("--tool", default=None)
     ap.add_argument("--file", default=None)
     ap.add_argument("--eid", default=None)
+    ap.add_argument("--note", default=None,
+                    help="explanation stored with the evidence "
+                         "(rendered in command.txt and E-*.meta)")
     ap.add_argument("--by", default=None)
     ap.add_argument("--cvss-vector", default=None)
     ap.add_argument("--cvss-score", default=None)

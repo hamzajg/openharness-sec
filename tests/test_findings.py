@@ -91,6 +91,39 @@ class TestLifecycle(FindingsBase):
         m = json.loads(metas[0].read_text())
         self.assertEqual(m["decision_id"], did)
 
+    def test_evidence_captures_command_and_note(self):
+        self.new_finding()
+        self.fill_finding_md()
+        did = self.decision()
+        # simulate a runtool run record for the decision
+        rdir = self.eng / ".auth" / "runs" / did / "20260101T000000Z"
+        rdir.mkdir(parents=True)
+        (rdir / "meta.json").write_text(json.dumps({
+            "argv": ["nmap", "-sV", "10.10.1.1"],
+            "exec_argv": ["nmap", "-sV", "10.10.1.1"],
+            "egress": "direct", "exit_code": 0,
+            "elapsed_seconds": 1.5}))
+        ev = self.tmp / "scan.txt"
+        ev.write_text("PORT 443 open")
+        rc, _, err = H.run(F.main, ["--engagement", self.name,
+                                    "--repo-root", str(self.tmp),
+                                    "--add-evidence", "--finding",
+                                    "F-001-vul-test",
+                                    "--decision", did, "--tool", "nmap",
+                                    "--note", "service fingerprint",
+                                    "--file", str(ev)])
+        self.assertEqual(rc, 0, err)
+        edir = self.eng / "findings" / "F-001-vul-test" / "evidence" \
+            / "E-001"
+        meta = json.loads(
+            (edir.parent / "E-001.meta").read_text())
+        self.assertEqual(meta["command"], "nmap -sV 10.10.1.1")
+        self.assertEqual(meta["note"], "service fingerprint")
+        self.assertEqual(meta["exit_code"], 0)
+        cmd = (edir / "command.txt").read_text()
+        self.assertIn("$ nmap -sV 10.10.1.1", cmd)
+        self.assertIn("service fingerprint", cmd)
+
     def test_no_skip_states(self):
         self.new_finding()
         # try supersede on draft -> refused

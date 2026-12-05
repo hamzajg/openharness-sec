@@ -221,8 +221,14 @@ def finding_detail(repo: str, eng_name: str, fid: str) -> dict | None:
             evdir = evroot / eid
             meta = {}
             try:
-                meta = C.parse_yaml_subset(meta_f.read_text()) or {}
-            except C.YamlSubsetError:
+                meta = json.loads(meta_f.read_text()) or {}
+            except json.JSONDecodeError:
+                try:
+                    meta = C.parse_yaml_subset(
+                        meta_f.read_text()) or {}
+                except C.YamlSubsetError:
+                    pass
+            except OSError:
                 pass
             evidence.append({
                 "id": eid, "meta": meta,
@@ -261,6 +267,12 @@ def report_detail(repo: str, eng_name: str, fname: str | None) -> dict | None:
             "manifest": manifest}
 
 
+def _as_list(v) -> list:
+    if v is None:
+        return []
+    return v if isinstance(v, list) else [v]
+
+
 def technique_list(repo: str) -> list[dict] | None:
     if repo == TOOLKIT:
         entries = L.all_entries(None)
@@ -285,8 +297,8 @@ def technique_list(repo: str) -> list[dict] | None:
             "slug": e["dir"].name,
             "title": title,
             "category": m.get("category", ""),
-            "mitre": m.get("mitre", []),
-            "modes": m.get("modes", []),
+            "mitre": _as_list(m.get("mitre")),
+            "modes": _as_list(m.get("modes")),
             "reuse_count": m.get("reuse_count", 0),
             "created": m.get("created", ""),
         })

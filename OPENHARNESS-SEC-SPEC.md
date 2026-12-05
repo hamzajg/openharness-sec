@@ -436,7 +436,9 @@ findings/F-NNN-<type>-<slug>/
 ├── state               # one of: draft | verified | reported
 ├── evidence/           # raw artifacts, each with a decision_id
 │   ├── E-001/<file>
-│   └── E-001.meta      # {decision_id, tool, ts, sha256}
+│   ├── E-001/command.txt  # executed CLI + explanation + exit status
+│   └── E-001.meta      # {decision_id, tool, command, argv, egress,
+│                       #  exit_code, elapsed_seconds, note, ts, sha256}
 ├── chain.md            # attack-chain links (upstream/downstream F-ids)
 ├── cvss.json           # vector string + score snapshot
 └── meta.yaml           # created, updated, mode, author=tool-run ids
@@ -774,6 +776,15 @@ they were produced under.
   engagement pages subscribe for live updates and findings gain an
   evidence file viewer. New playbooks: `playbooks/privesc-postex.md`,
   `playbooks/ad-tradecraft.md`. Read-only guarantees unchanged.
+- **1.7.0** (additive): `findings.py --add-evidence` gains `--note`
+  and now captures the executed command — `E-*.meta` records
+  `command`/`argv`/`egress`/`exit_code`/`elapsed_seconds`/`note`
+  resolved from the decision's runtool `meta.json`, and each
+  evidence bundle gets a `command.txt` (CLI invocation + explanation
+  + exit status) alongside the artifact. `serve.py` parses evidence
+  `.meta` as JSON (YAML fallback) so `meta.command` reaches the
+  dashboard, and normalizes technique `mitre`/`modes` scalars to
+  lists (fixes Library page crash on scalar meta fields).
 
 ---
 

@@ -128,6 +128,10 @@ class ServeTests(unittest.TestCase):
         code, t2 = self.get("/api/techniques?repo=toolkit")
         self.assertEqual(code, 200)
         self.assertGreaterEqual(len(t2["techniques"]), 1)
+        # scalar mitre/modes in meta.yaml must serialize as lists
+        for t in t2["techniques"]:
+            self.assertIsInstance(t["mitre"], list)
+            self.assertIsInstance(t["modes"], list)
         code, _ = self.get("/api/techniques?repo=nonexistent")
         self.assertEqual(code, 404)
 
