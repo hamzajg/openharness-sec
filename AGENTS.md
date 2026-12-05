@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.4.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.5.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -25,6 +25,9 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   narrative, `--seal` (refuses TODOs and target-specific residuals;
   draft-only `draft-tokens.txt` blocklist is deleted at seal).
   `--suggest` is advisory only — never authorizes anything.
+  `scaffold.py` writes matching hints into SCENARIOS.md
+  ("Blueprint hints (advisory)" section — plain bullets, never
+  `- [ ]` items so scenario counts stay exact).
 - `web/` — observer dashboard: Vite + React + TS + Tailwind v4,
   mirrors the parent openharness/web stack. `skills/serve.py` is the
   stdlib-only backend (GET `/api/*`, binds 127.0.0.1:7338, serves

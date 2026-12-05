@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import helpers as H
@@ -82,3 +83,60 @@ class TestWorkspaceSeeding(ScenarioBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestBlueprintHints(unittest.TestCase):
+    def test_scaffold_appends_advisory_hints(self):
+        import shutil
+        import blueprint as bp
+        import scaffold
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        bp_root = tmp / "blueprints"
+        d = bp_root / "B-001-test"
+        d.mkdir(parents=True)
+        (d / "blueprint.md").write_text(
+            "# B-001: test pattern\n\n## Archetype\n"
+            "assessment docker compose sqli api engagement\n\n"
+            "## Reusable angles\ntry sqli on the login api\n")
+        (d / "meta.yaml").write_text(
+            "id: B-001\nslug: test\narchetype: test pattern\nmode: assessment\n")
+        repo = tmp / "repo"
+        repo.mkdir()
+        with mock.patch.object(bp, "blueprints_root",
+                                       lambda: bp_root):
+            rc, out, err = H.run(
+                scaffold.main,
+                ["--name", "eng-hint", "--mode", "assessment",
+                 "--repo-root", str(repo)])
+        self.assertEqual(rc, 0, err)
+        text = (repo / "pentest" / "eng-hint" / "SCENARIOS.md").read_text()
+        self.assertIn("## Blueprint hints (advisory)", text)
+        self.assertIn("B-001", text)
+        # hints must not be counted as checklist items
+        items = [l for l in text.splitlines() if l.startswith("- [")]
+        self.assertTrue(all("S-" in l for l in items))
+        rc, out, _ = H.run(
+            SC.main,
+            ["--engagement", "eng-hint", "--repo-root", str(repo),
+             "--status"])
+        self.assertEqual(rc, 0)
+        self.assertIn("0/", out)
+
+    def test_no_hints_without_blueprints(self):
+        import shutil
+        import blueprint as bp
+        import scaffold
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo = tmp / "repo"
+        repo.mkdir()
+        with mock.patch.object(bp, "blueprints_root",
+                                       lambda: tmp / "empty-bps"):
+            rc, _, err = H.run(
+                scaffold.main,
+                ["--name", "eng-nohint", "--mode", "assessment",
+                 "--repo-root", str(repo)])
+        self.assertEqual(rc, 0, err)
+        text = (repo / "pentest" / "eng-nohint" / "SCENARIOS.md").read_text()
+        self.assertNotIn("Blueprint hints", text)

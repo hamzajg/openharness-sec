@@ -292,24 +292,9 @@ def technique_list(repo: str) -> list[dict] | None:
 
 def blueprint_list(q: str | None = None) -> dict:
     kws = [w.lower() for w in (q or "").split() if len(w) > 2]
-    scored = []
-    for e in BP.all_entries():
-        m = e["meta"]
-        text = (e["dir"] / "blueprint.md").read_text(
-            encoding="utf-8").lower()
-        score = sum(1 for k in kws if k in text) if kws else 0
-        scored.append({
-            "id": m.get("id", "?"), "slug": m.get("slug", ""),
-            "archetype": m.get("archetype", ""), "mode": m.get("mode", ""),
-            "mitre": m.get("mitre", []),
-            "reuse_count": m.get("reuse_count", 0),
-            "sealed_at": m.get("sealed_at", ""),
-            "source_repo_hash": m.get("source_repo_hash", ""),
-            "score": score,
-        })
+    scored = BP.ranked(kws if kws else "")
     if kws:
         scored = [s for s in scored if s["score"] > 0]
-        scored.sort(key=lambda s: -s["score"])
     man = BP.load_manifest()
     return {"entries": scored, "head": man.get("head"),
             "spec_version": man.get("spec_version", "")}

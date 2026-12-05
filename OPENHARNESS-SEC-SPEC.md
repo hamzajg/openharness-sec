@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -762,6 +762,11 @@ they were produced under.
   React + TS + Tailwind observer dashboard (engagements, findings,
   scenarios, decisions, techniques, blueprints). Observer only:
   serves artifacts, never writes engagement state, never authorizes.
+- **1.5.0** (additive): `scaffold.py` appends an advisory
+  "Blueprint hints" section to SCENARIOS.md — top keyword matches
+  from `blueprint.py --suggest` scoring over mode + INFRA.md
+  vocabulary (`--hint-keywords` to extend). Hints are informational
+  only and never authorize anything.
 
 ---
 

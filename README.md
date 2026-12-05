@@ -212,7 +212,10 @@ generalized enough to transfer across targets. `--seal` refuses TODO
 sections and any residual target-specific material (IPs, scope hosts,
 repo/engagement identifiers, secrets); the draft-only token blocklist
 is deleted on seal. `--suggest <keywords>` ranks blueprints
-advisory-only — it never authorizes anything.
+advisory-only — it never authorizes anything. `scaffold.py` seeds an
+advisory "Blueprint hints" section into SCENARIOS.md at engagement
+creation (keywords from mode + `pentest/INFRA.md` vocabulary, extend
+with `--hint-keywords`), so planning starts from distilled patterns.
 
 ### Scenario tracking
 

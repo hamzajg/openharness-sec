@@ -18,6 +18,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _common as C  # noqa: E402
+import blueprint as BP  # noqa: E402
+import re  # noqa: E402
 
 
 def template_hash(mode: str) -> str:
@@ -37,6 +39,8 @@ def main(argv=None) -> int:
                     choices=["assessment", "redteam", "blueteam",
                              "bounty", "ctf"])
     ap.add_argument("--repo-root", default=None)
+    ap.add_argument("--hint-keywords", default=None,
+                    help="extra keywords for blueprint suggestions")
     args = ap.parse_args(argv)
 
     # mode pack must exist and parse (unknown class/gate ids fail here)
@@ -98,6 +102,21 @@ def main(argv=None) -> int:
             f"entries: []\nhead: null\nspec_version: {C.SPEC_VERSION}\n",
             encoding="utf-8")
 
+    # advisory blueprint hints → SCENARIOS.md (spec §8.4). Keywords come
+    # from the mode plus infra vocabulary in pentest/INFRA.md; hints are
+    # informational only and never authorize anything.
+    hints = blueprint_hints(args.mode, ws_root, args.hint_keywords)
+    scen = eng_dir / "SCENARIOS.md"
+    if hints and scen.exists():
+        with scen.open("a", encoding="utf-8") as f:
+            f.write("\n## Blueprint hints (advisory)\n\n"
+                    "Keyword-matched against blueprints/ at scaffold "
+                    "time — informational only; they never authorize "
+                    "anything. Each entry links its full pattern.\n\n")
+            for h in hints:
+                f.write(f"- **{h['id']}** {h['archetype'] or h['slug']}"
+                        f" (score {h['score']})\n")
+
     print(f"scaffolded {eng_dir}")
     if args.repo_root:
         print(f"workspace: {ws_root} (pentest/ + techniques/ are"
@@ -116,7 +135,29 @@ def main(argv=None) -> int:
     rr = f" --repo-root {args.repo_root}" if args.repo_root else ""
     print(f"\nNext: python3 skills/scope.py --engagement {args.name}{rr}"
           " --action=validate")
+    if hints:
+        print("\nBlueprint hints (advisory):")
+        for h in hints:
+            print(f"  {h['id']}  {h['archetype'] or h['slug']}"
+                  f"  (score {h['score']})")
     return 0
+
+
+def blueprint_hints(mode: str, ws_root: Path,
+                    extra: str | None = None) -> list[dict]:
+    """Top blueprint matches for a new engagement, or []."""
+    kws = {mode}
+    infra = ws_root / "pentest" / "INFRA.md"
+    if infra.exists():
+        kws.update(w for w in
+                   re.findall(r"[a-z][a-z0-9]{3,}",
+                              infra.read_text(encoding="utf-8").lower()))
+    if extra:
+        kws.update(w.lower() for w in extra.split() if len(w) > 2)
+    hits = [h for h in BP.ranked(sorted(kws)) if h["score"] > 0]
+    # require more than a bare mode-name hit when alternatives exist
+    hits = [h for h in hits if h["score"] >= 2] or hits[:1]
+    return hits[:3]
 
 
 if __name__ == "__main__":

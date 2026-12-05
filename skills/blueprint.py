@@ -384,23 +384,44 @@ def cmd_seal(args) -> int:
 
 # ---------------------------------------------------------------- query
 
+def ranked(keywords, limit: int | None = None) -> list[dict]:
+    """Score sealed+draft blueprints by keyword overlap (advisory).
+
+    Returns [{id, slug, archetype, mode, mitre, reuse_count,
+    sealed_at, source_repo_hash, score, dir}] sorted by score desc.
+    """
+    if isinstance(keywords, str):
+        kws = [w.lower() for w in keywords.split() if len(w) > 2]
+    else:
+        kws = [str(w).lower() for w in keywords if len(str(w)) > 2]
+    scored = []
+    for e in all_entries():
+        m = e["meta"]
+        text = (e["dir"] / "blueprint.md").read_text(
+            encoding="utf-8").lower() if (e["dir"] / "blueprint.md") \
+            .exists() else ""
+        score = sum(1 for k in kws if k in text) if kws else 0
+        scored.append({
+            "id": m.get("id", "?"), "slug": m.get("slug", ""),
+            "archetype": m.get("archetype", ""), "mode": m.get("mode", ""),
+            "mitre": m.get("mitre", []),
+            "reuse_count": m.get("reuse_count", 0),
+            "sealed_at": m.get("sealed_at", ""),
+            "source_repo_hash": m.get("source_repo_hash", ""),
+            "score": score,
+        })
+    scored.sort(key=lambda s: (-s["score"], str(s["id"])))
+    return scored[:limit] if limit else scored
+
+
 def cmd_suggest(args) -> int:
     kws = [w.lower() for w in args.keywords.split() if len(w) > 2]
     if not kws:
         eprint("--suggest needs keywords")
         return 2
-    scored = []
-    for e in all_entries():
-        text = (e["dir"] / "blueprint.md").read_text(
-            encoding="utf-8").lower()
-        score = sum(1 for k in kws if k in text)
-        if score:
-            scored.append((score, e["meta"].get("id"),
-                           e["meta"].get("archetype") or
-                           e["meta"].get("slug") or ""))
-    scored.sort(reverse=True)
-    for score, bid, arch in scored:
-        print(f"{bid}  ({score})  {arch}")
+    for s in ranked(kws):
+        if s["score"] > 0:
+            print(f"{s['id']}  ({s['score']})  {s['archetype']}")
     return 0
 
 
