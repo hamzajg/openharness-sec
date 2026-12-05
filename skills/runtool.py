@@ -73,7 +73,12 @@ def decision_consumed(eng_dir: Path, decision_id: str) -> bool:
 def hosts_in(argv_targets: list[str]) -> list[str]:
     hosts = []
     for t in argv_targets:
-        host = C.host_of_target(t.strip())
+        t = t.strip()
+        # hostnames cap at 253 chars — longer tokens are payloads
+        # (JWTs, certs, JSON blobs), not rate-limit hosts
+        if len(t) > 253:
+            continue
+        host = C.host_of_target(t)
         if host and (C.is_ip_literal(host) or "." in host):
             hosts.append(host.lower())
     return sorted(set(hosts))
@@ -89,6 +94,10 @@ def throttle(hosts: list[str], rate_per_sec: float | None,
     rdir.mkdir(parents=True, exist_ok=True)
     for h in hosts:
         safe = "".join(c if c.isalnum() or c in ".-" else "_" for c in h)
+        if len(safe) > 100:
+            import hashlib
+            safe = safe[:80] + "-" + \
+                hashlib.sha1(h.encode()).hexdigest()[:16]
         f = rdir / f"{safe}.ts"
         last = 0.0
         if f.exists():

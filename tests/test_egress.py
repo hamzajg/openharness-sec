@@ -134,6 +134,13 @@ class TestWrappers(unittest.TestCase):
         self.assertTrue(C.is_wrapper(["/usr/bin/torsocks", "curl"]))
         self.assertFalse(C.is_wrapper(["nmap", "-sT"]))
 
+    def test_hosts_in_ignores_payload_tokens(self):
+        jwt = "eyJhbGciOiJSUzI1NiJ9." + "a" * 400 + ".sig"
+        hosts = runtool.hosts_in(
+            ["https://api.example.com/x", "-H",
+             f"Authorization: Bearer {jwt}", "api.example.com"])
+        self.assertEqual(hosts, ["api.example.com"])
+
     def test_auth_allowed_egress_default(self):
         self.assertEqual(C.auth_allowed_egress({}), {"direct"})
         self.assertEqual(
