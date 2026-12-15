@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.6.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.7.0 (normative; wins all conflicts).
 
 ## Layout
 
