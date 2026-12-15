@@ -108,6 +108,11 @@ def authorize(name, repo_root, targets, cls, tool=None, now=None,
     return run(S.main, argv)
 
 
+def phase(name, repo_root, to):
+    return run(S.main, ["--engagement", name, "--repo-root", str(repo_root),
+                        "--action", "phase", "--to", to])
+
+
 def patch_resolver(ips):
     """Context manager replacing scope.resolve_host."""
     import unittest.mock as mock

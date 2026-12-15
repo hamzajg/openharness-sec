@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "1.7.0"
+SPEC_VERSION = "1.8.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -593,8 +593,12 @@ ROE_KNOWN_KEYS = {
 }
 GATE_KNOWN_KEYS = {"id", "requires_human", "applies_to", "per_target"}
 MODE_KNOWN_KEYS = {
-    "mode", "phases", "report_profile", "additional_roe",
-    "library_defaults", "classes",
+    "mode", "phases", "phase_classes", "objectives_required",
+    "report_profile", "additional_roe", "library_defaults", "classes",
+}
+LOOP_KNOWN_KEYS = {
+    "mode", "phases", "current_phase", "phase_classes", "entry_criteria",
+    "exit_gates", "objectives",
 }
 NOISE_LIMITS = {"low": 20, "medium": 60, "high": 200}
 
@@ -726,6 +730,48 @@ def load_mode_pack(mode: str) -> dict:
     if isinstance(classes, str):
         classes = [classes]
     pack["_classes"] = [str(c) for c in classes]
+    # phases + phase_classes + objectives_required (§2/§10)
+    phases = pack.get("phases")
+    if phases is None:
+        phases = []
+    if isinstance(phases, str):
+        phases = [phases]
+    if not isinstance(phases, list) or not phases:
+        raise YamlSubsetError(
+            f"mode pack {mode}: 'phases' must be a non-empty list")
+    phases = [str(p) for p in phases]
+    pack["_phases"] = phases
+    known_classes = set(ACTIONS_CLASSES) | set(pack["_classes"])
+    pc_raw = pack.get("phase_classes")
+    phase_classes = {}
+    if pc_raw is not None:
+        if not isinstance(pc_raw, dict):
+            raise YamlSubsetError(
+                f"mode pack {mode}: phase_classes must be a map")
+        for ph, clss in pc_raw.items():
+            ph = str(ph)
+            if ph not in phases:
+                raise YamlSubsetError(
+                    f"mode pack {mode}: phase_classes key {ph!r} is not a "
+                    "declared phase")
+            if clss is None:
+                clss = []
+            elif isinstance(clss, str):
+                clss = [clss]
+            if not isinstance(clss, list):
+                raise YamlSubsetError(
+                    f"mode pack {mode}: phase_classes[{ph}] must be a list")
+            norm = []
+            for c in clss:
+                c = str(c)
+                if c not in known_classes:
+                    raise YamlSubsetError(
+                        f"mode pack {mode}: phase_classes[{ph}] names "
+                        f"unknown class {c!r}")
+                norm.append(c)
+            phase_classes[ph] = norm
+    pack["_phase_classes"] = phase_classes
+    pack["_objectives_required"] = bool(pack.get("objectives_required", False))
     return pack
 
 
@@ -1006,3 +1052,302 @@ def strip_wrappers(tool_argv: list[str]) -> list[str]:
             if opt in ("-f", "--conf", "-c") and argv:
                 argv.pop(0)
     return argv
+
+
+# ---------------------------------------------------------------- loop (§2)
+
+LOOP_STATE_VALID_STATES = ("not-started", "in-progress", "achieved",
+                           "failed", "abandoned")
+# findings in any of these states count as "verified" for the loop
+VERIFIED_FINDING_STATES = ("verified", "reported", "fixed", "re-opened",
+                           "closed")
+
+_SCEN_ITEM_RE = re.compile(r"^- \[(?P<mark>[ xX])\]\s+(?P<sid>S-\d+)?\s*"
+                           r"(?P<title>.*)$")
+
+
+def load_loop(eng_dir: Path) -> dict | None:
+    """Parse LOOP.md ## LOOP. Absent file -> None; bad parse raises."""
+    p = Path(eng_dir) / "LOOP.md"
+    if not p.exists():
+        return None
+    section = extract_section(p.read_text(encoding="utf-8"), "LOOP")
+    if not section.strip():
+        raise YamlSubsetError("LOOP.md: missing ## LOOP section")
+    try:
+        parsed = parse_yaml_subset(section)
+    except YamlSubsetError as e:
+        raise YamlSubsetError(f"LOOP.md parse failure: {e}")
+    if not isinstance(parsed, dict):
+        raise YamlSubsetError("LOOP.md: ## LOOP section must be a map")
+    unknown = set(parsed.keys()) - LOOP_KNOWN_KEYS
+    if unknown:
+        raise YamlSubsetError(
+            f"LOOP.md: unknown keys {sorted(unknown)} — "
+            "typo = refusal, not silence")
+    phases = parsed.get("phases") or []
+    if isinstance(phases, str):
+        phases = [phases]
+    if not isinstance(phases, list):
+        raise YamlSubsetError("LOOP.md: phases must be a list")
+    phases = [str(x) for x in phases]
+    current_phase = parsed.get("current_phase")
+    current_phase = str(current_phase) if current_phase \
+        else (phases[0] if phases else "")
+    pc_raw = parsed.get("phase_classes") or {}
+    if not isinstance(pc_raw, dict):
+        raise YamlSubsetError("LOOP.md: phase_classes must be a map")
+    phase_classes = {}
+    for k, v in pc_raw.items():
+        if v is None:
+            phase_classes[str(k)] = []
+        elif isinstance(v, list):
+            phase_classes[str(k)] = [str(x) for x in v]
+        else:
+            phase_classes[str(k)] = [str(v)]
+    ec_raw = parsed.get("entry_criteria") or {}
+    if not isinstance(ec_raw, dict):
+        raise YamlSubsetError("LOOP.md: entry_criteria must be a map")
+    entry_criteria = {}
+    for k, v in ec_raw.items():
+        if v is None:
+            entry_criteria[str(k)] = []
+        elif isinstance(v, list):
+            entry_criteria[str(k)] = [str(x) for x in v]
+        else:
+            entry_criteria[str(k)] = [str(v)]
+    exit_gates = []
+    for g in (parsed.get("exit_gates") or []):
+        if not isinstance(g, dict):
+            raise YamlSubsetError("LOOP.md: exit_gates entries must be maps")
+        exit_gates.append({
+            "id": str(g.get("id", "")),
+            "requires_human": str(g.get("requires_human", "")),
+            "applies_to": str(g.get("applies_to", "")),
+            "per_target": bool(g.get("per_target", False)),
+        })
+    objectives = []
+    for o in (parsed.get("objectives") or []):
+        if not isinstance(o, dict):
+            raise YamlSubsetError("LOOP.md: objectives entries must be maps")
+        objectives.append({
+            "id": str(o.get("id", "")),
+            "statement": str(o.get("statement", "")),
+            "criterion": str(o.get("criterion", "")),
+            "status": str(o.get("status") or "not-started"),
+        })
+    return {
+        "mode": str(parsed.get("mode") or ""),
+        "phases": phases,
+        "current_phase": current_phase,
+        "phase_classes": phase_classes,
+        "entry_criteria": entry_criteria,
+        "exit_gates": exit_gates,
+        "objectives": objectives,
+    }
+
+
+def loop_state_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / ".auth" / "state.json"
+
+
+def load_loop_state(eng_dir: Path) -> dict | None:
+    """Read+verify .auth/state.json. Absent -> None; tamper raises."""
+    p = loop_state_path(eng_dir)
+    if not p.exists():
+        return None
+    try:
+        state = read_json(p)
+    except Exception as e:
+        raise YamlSubsetError(f"state.json unreadable: {e}")
+    if state.get("self") != record_self_hash(state):
+        raise YamlSubsetError("state.json tampered")
+    return state
+
+
+def write_loop_state(eng_dir: Path, current_phase: str,
+                     objectives: dict) -> dict:
+    """Rewrite the hash-chained loop state (only loop writers call this)."""
+    eng_dir = Path(eng_dir)
+    prev = None
+    existing = load_loop_state(eng_dir)
+    if existing:
+        prev = existing.get("self")
+    record = {
+        "engagement": eng_dir.name,
+        "current_phase": str(current_phase),
+        "objectives": objectives or {},
+        "updated_at": iso_now(),
+        "prev": prev,
+    }
+    record["self"] = record_self_hash(record)
+    write_json(loop_state_path(eng_dir), record)
+    return record
+
+
+def effective_phase(eng_dir: Path, loop: dict) -> str:
+    """state.json current_phase if armed, else LOOP.md current_phase."""
+    state = load_loop_state(eng_dir)
+    if state and state.get("current_phase"):
+        return str(state["current_phase"])
+    return str(loop.get("current_phase") or "")
+
+
+def parse_scenario_items(text: str) -> list[dict]:
+    """Parse SCENARIOS.md checklist lines into structured items."""
+    items = []
+    for line in text.splitlines():
+        m = _SCEN_ITEM_RE.match(line)
+        if not m:
+            continue
+        rest = m.group("title")
+        title = re.split(r"\s+—", rest, maxsplit=1)[0].strip()
+        cm = re.search(r"class:(\w+)", rest)
+        pm = re.search(r"phase:([\w-]+)", rest)
+        sm = re.search(r"standard:([A-Za-z0-9:_-]+)", rest)
+        fm = re.search(r"→\s*(F-\d{3}-[a-z0-9-]+)", rest)
+        items.append({
+            "id": m.group("sid"),
+            "done": m.group("mark").lower() == "x",
+            "title": title,
+            "action_class": cm.group(1) if cm else None,
+            "phase": pm.group(1) if pm else None,
+            "standard": sm.group(1) if sm else None,
+            "finding": fm.group(1) if fm else None,
+            "raw": line,
+        })
+    return items
+
+
+def verified_finding_ids(eng_dir: Path) -> list[str]:
+    """Finding dirs whose state file is a verified+ state."""
+    root = Path(eng_dir) / "findings"
+    out = []
+    if not root.is_dir():
+        return out
+    for d in sorted(root.iterdir()):
+        if not d.is_dir() or d.name == "_quarantine":
+            continue
+        sp = d / "state"
+        if not sp.exists():
+            continue
+        if sp.read_text(encoding="utf-8").strip() in VERIFIED_FINDING_STATES:
+            out.append(d.name)
+    return out
+
+
+def _loop_objective_status(eng_dir: Path, loop: dict,
+                           oid: str) -> str | None:
+    default = None
+    for o in loop.get("objectives") or []:
+        if str(o.get("id")) == oid:
+            default = str(o.get("status") or "not-started")
+    state = load_loop_state(eng_dir)
+    if state:
+        objs = state.get("objectives") or {}
+        if oid in objs:
+            return str(objs[oid])
+    return default
+
+
+def eval_predicate(eng_dir: Path, loop: dict, pred: str,
+                   standard_counts: dict | None = None) -> tuple[bool, str]:
+    """Evaluate an entry-criterion predicate. Unknown -> (False, reason)."""
+    pred = str(pred)
+    if pred.startswith("scenarios:") and pred.endswith("-present"):
+        cls = pred[len("scenarios:"):-len("-present")]
+        p = Path(eng_dir) / "SCENARIOS.md"
+        if not p.exists():
+            return False, "no SCENARIOS.md"
+        items = parse_scenario_items(p.read_text(encoding="utf-8"))
+        n = sum(1 for i in items if i.get("action_class") == cls)
+        return n >= 1, f"{n} scenario(s) with class:{cls} (need >=1)"
+    m = re.match(r"^min-findings:(\d+)$", pred)
+    if m:
+        need = int(m.group(1))
+        have = len(verified_finding_ids(eng_dir))
+        return have >= need, f"{have} verified finding(s) (need {need})"
+    m = re.match(r"^objective:(O-\d+)=([\w-]+)$", pred)
+    if m:
+        oid, want = m.group(1), m.group(2)
+        status = _loop_objective_status(eng_dir, loop, oid)
+        if status is None:
+            return False, f"objective {oid} not declared"
+        return status == want, f"objective {oid}={status} (need {want})"
+    m = re.match(r"^coverage:(.+?)>=(\d+)$", pred)
+    if m:
+        std, pct = m.group(1), int(m.group(2))
+        counts = standard_counts
+        if counts is None:
+            counts = coverage_summary(eng_dir, loop)["standards"]
+        entry = counts.get(std) or {}
+        total = entry.get("total", 0)
+        got = entry.get("pct", 0)
+        return (total > 0 and got >= pct), \
+            f"coverage {std} {got}% (need {pct}%, total {total})"
+    return False, f"unknown predicate {pred!r}"
+
+
+def coverage_summary(eng_dir: Path, loop: dict) -> dict:
+    """Derive the coverage ledger from SCENARIOS.md + decisions.log."""
+    p = Path(eng_dir) / "SCENARIOS.md"
+    items = parse_scenario_items(p.read_text(encoding="utf-8")) \
+        if p.exists() else []
+    allowed_classes = {str(rec.get("action_class"))
+                       for rec in log_records(eng_dir)
+                       if rec.get("action") == "authorize"
+                       and rec.get("result") == "allowed"}
+    out_items, standards, untested = [], {}, []
+    for it in items:
+        raw = it.get("raw") or ""
+        cls = it.get("action_class")
+        if it["done"] and it.get("finding"):
+            state = "tested-fail"
+        elif it["done"] and (" na" in raw.lower()
+                             or "not-applicable" in raw.lower()
+                             or "n/a" in raw.lower()):
+            state = "tested-na"
+        elif it["done"]:
+            state = "tested-pass"
+        elif cls and cls in allowed_classes:
+            state = "tested-pass"
+        else:
+            state = "untested"
+        entry = {
+            "id": it.get("id"), "class": cls, "phase": it.get("phase"),
+            "standard": it.get("standard"), "state": state,
+            "title": it.get("title"), "finding": it.get("finding"),
+        }
+        out_items.append(entry)
+        if state == "untested":
+            untested.append(entry)
+        std = it.get("standard")
+        if std:
+            s = standards.setdefault(std, {"tested": 0, "total": 0, "pct": 0})
+            s["total"] += 1
+            if state != "untested":
+                s["tested"] += 1
+    for s in standards.values():
+        s["pct"] = (100 * s["tested"] // s["total"]) if s["total"] else 0
+    return {"items": out_items, "standards": standards, "untested": untested}
+
+
+def exit_gate_approved(eng_dir: Path, gate: dict) -> bool:
+    """True if .auth/gates/<id>/ has an approval by an authorized
+    principal (mechanics mirror §5.4)."""
+    gid = str(gate.get("id") or "")
+    if not gid:
+        return False
+    gdir = Path(eng_dir) / ".auth" / "gates" / gid
+    if not gdir.is_dir():
+        return False
+    principals = authorized_principals(Path(eng_dir))
+    for f in sorted(gdir.glob("*.approved")):
+        try:
+            meta = parse_yaml_subset(f.read_text(encoding="utf-8")) or {}
+        except YamlSubsetError:
+            continue
+        approver = str(meta.get("approver", "")).strip()
+        if approver and approver in principals:
+            return True
+    return False

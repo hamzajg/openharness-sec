@@ -6,11 +6,12 @@ Single mandatory entry point for all target-touching actions.
   scope.py --engagement <name> --action=validate
   scope.py --engagement <name> --action=authorize \
       --targets <t,...> --action-class <class> [--tool <tool>]
+  scope.py --engagement <name> --action=phase --to <phase>
   scope.py --engagement <name> --action=status
 
 Exit codes: 0 allowed | 1 halted/no-validation/revoked |
 2 out-of-scope/parse | 3 invalid authorization | 4 window closed/quiet |
-5 ROE/gate denial | 6 resolution rebinding/ambiguous.
+5 ROE/gate denial | 6 resolution rebinding/ambiguous | 7 loop violation.
 """
 
 from __future__ import annotations
@@ -531,6 +532,33 @@ def cmd_authorize(args) -> int:
                                "exit": 5})
         eprint(f"unknown action class '{action_class}'")
         return 5
+
+    # phase gating (§2.2/§4.8): once the loop is armed, the requested
+    # class must be legal in the current phase. Unarmed (no LOOP.md, no
+    # state.json) -> ≤ 1.7.0 semantics unchanged.
+    try:
+        loop = C.load_loop(eng_dir)
+        if loop is not None:
+            lstate = C.load_loop_state(eng_dir)
+            if lstate is not None:
+                cur = str(lstate.get("current_phase")
+                          or C.effective_phase(eng_dir, loop))
+                pcs = loop.get("phase_classes") or {}
+                allowed = [str(x) for x in (pcs.get(cur) or [])]
+                if pcs and action_class not in allowed:
+                    C.append_log(eng_dir, {
+                        "action": "authorize", "result": "refused",
+                        "reason": "phase", "exit": 5,
+                        "action_class": action_class, "phase": cur})
+                    eprint(f"action class '{action_class}' is not legal in "
+                           f"phase '{cur}' (allowed: {allowed})")
+                    return 5
+    except C.YamlSubsetError as e:
+        C.append_log(eng_dir, {"action": "authorize", "result": "refused",
+                               "reason": f"loop: {e}", "exit": 7})
+        eprint(f"loop failure (fail closed): {e}")
+        return 7
+
     targets = [t.strip() for t in str(args.targets or "").split(",")
                if t.strip()]
     if not targets:
@@ -655,6 +683,78 @@ def cmd_authorize(args) -> int:
     return 0
 
 
+def _phase_refuse(eng_dir: Path, reason: str, code: int) -> int:
+    C.append_log(eng_dir, {"action": "phase", "result": "refused",
+                           "reason": reason, "exit": code})
+    eprint(f"phase transition refused ({code}): {reason}")
+    return code
+
+
+def cmd_phase(args) -> int:
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    # 1. halted? (§9 — halt outranks the loop)
+    if (eng_dir / ".auth" / "halted").exists():
+        C.append_log(eng_dir, {"action": "phase", "result": "refused",
+                               "reason": "halted", "exit": 1})
+        eprint("halted — oracle.py clear required")
+        return 1
+    # 2. authorization must be valid to move the loop
+    val, why = load_validated(eng_dir)
+    if val is None:
+        C.append_log(eng_dir, {"action": "phase", "result": "refused",
+                               "reason": why, "exit": 1})
+        eprint(f"no valid authorization: {why}")
+        return 1
+    # 3. LOOP.md is required for any transition
+    try:
+        loop = C.load_loop(eng_dir)
+        lstate = C.load_loop_state(eng_dir)
+    except C.YamlSubsetError as e:
+        return _phase_refuse(eng_dir, f"loop state: {e}", 7)
+    if loop is None:
+        return _phase_refuse(eng_dir, "no LOOP.md", 7)
+    phases = [str(p) for p in (loop.get("phases") or [])]
+    current = C.effective_phase(eng_dir, loop)
+    target = str(args.to or "")
+    if target not in phases:
+        return _phase_refuse(eng_dir, f"unknown phase '{target}'", 7)
+    # 4. transition legality (no skipping; report/retest flow)
+    if current not in phases:
+        return _phase_refuse(eng_dir,
+                             f"current phase '{current}' not in phases", 7)
+    ci, ti = phases.index(current), phases.index(target)
+    forward_one = ti == ci + 1
+    to_report = target == "report" and target != current
+    retest_flow = ((current == "report" and target == "retest")
+                   or (current == "retest" and target == "report"))
+    if not (forward_one or to_report or retest_flow):
+        return _phase_refuse(
+            eng_dir, f"illegal transition {current} -> {target}", 7)
+    # 5. entry criteria for the target phase must hold
+    for pred in (loop.get("entry_criteria") or {}).get(target, []):
+        ok, detail = C.eval_predicate(eng_dir, loop, str(pred))
+        if not ok:
+            return _phase_refuse(
+                eng_dir, f"entry criterion unmet for {target}: {detail}", 7)
+    # 6. exit gates on the phase being left must be approved
+    for g in (loop.get("exit_gates") or []):
+        if str(g.get("applies_to")) == f"phase:{current}":
+            if not C.exit_gate_approved(eng_dir, g):
+                return _phase_refuse(
+                    eng_dir, f"exit gate {g.get('id')} not approved", 7)
+    # 7. commit: append decision + rewrite hash-chained state
+    merged = {}
+    for o in (loop.get("objectives") or []):
+        merged[str(o["id"])] = str(o.get("status") or "not-started")
+    if lstate:
+        for k, v in (lstate.get("objectives") or {}).items():
+            merged[str(k)] = str(v)
+    C.append_log(eng_dir, {"action": "phase", "from": current, "to": target})
+    C.write_loop_state(eng_dir, target, merged)
+    print(target)
+    return 0
+
+
 def cmd_status(args) -> int:
     eng_dir = C.engagement_dir(args.engagement, args.repo_root)
     out = {"engagement": args.engagement,
@@ -678,10 +778,12 @@ def main(argv=None) -> int:
     ap.add_argument("--engagement", required=True)
     ap.add_argument("--repo-root", default=None)
     ap.add_argument("--action", required=True,
-                    choices=["validate", "authorize", "status"])
+                    choices=["validate", "authorize", "status", "phase"])
     ap.add_argument("--targets", default="")
     ap.add_argument("--action-class", dest="action_class", default="")
     ap.add_argument("--tool", default=None)
+    ap.add_argument("--to", default=None,
+                    help="target phase for --action=phase")
     ap.add_argument("--egress", default=C.EGRESS_DIRECT,
                     help="direct|tor|proxy:<name> — must be permitted by "
                          "AUTH.md source.egress")
@@ -692,6 +794,8 @@ def main(argv=None) -> int:
         return cmd_validate(args)
     if args.action == "authorize":
         return cmd_authorize(args)
+    if args.action == "phase":
+        return cmd_phase(args)
     return cmd_status(args)
 
 

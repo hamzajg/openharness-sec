@@ -237,6 +237,30 @@ class TestDeniedActionMatching(unittest.TestCase):
         self.assertIsNone(S.denied_action_match(roe, "scan", "nmap", []))
 
 
+class TestPhaseAwareAuthorize(ScopeBase):
+    """Once the loop is armed, action classes are gated by the phase
+    (spec §2.2/§4.8)."""
+
+    def test_unarmed_keeps_legacy_semantics(self):
+        # no state.json -> phase gating inactive
+        rc, _, err = self.authorize("10.10.3.21", "exploit")
+        self.assertEqual(rc, 0, err)
+
+    def test_armed_refuses_class_illegal_in_phase(self):
+        rc, _, err = H.phase(self.name, self.tmp, "recon")
+        self.assertEqual(rc, 0, err)
+        # recon allows [passive, scan]; exploit is illegal there
+        rc, _, err = self.authorize("10.10.3.21", "exploit")
+        self.assertEqual(rc, 5)
+        self.assertIn("not legal in phase", err)
+
+    def test_armed_allows_legal_class(self):
+        rc, _, err = H.phase(self.name, self.tmp, "recon")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.authorize("10.10.3.21", "scan", tool="nmap")
+        self.assertEqual(rc, 0, err)
+
+
 class TestGateApprover(ScopeBase):
     """Gate approvals must be tied to an authorized principal."""
 

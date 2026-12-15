@@ -160,6 +160,23 @@ def main(argv=None) -> int:
     if decision_consumed(eng_dir, args.decision):
         return refuse(f"decision {args.decision} already consumed", 2)
     action_class = str(dec.get("action_class", ""))
+    # phase re-check at spawn (§4.8): a decision taken in a phase that has
+    # since changed to one where its class is illegal is refused (exit 7)
+    # rather than executed.
+    try:
+        loop = C.load_loop(eng_dir)
+        if loop is not None:
+            lstate = C.load_loop_state(eng_dir)
+            if lstate is not None:
+                pcs = loop.get("phase_classes") or {}
+                cur = str(lstate.get("current_phase")
+                          or C.effective_phase(eng_dir, loop))
+                allowed = [str(x) for x in (pcs.get(cur) or [])]
+                if pcs and action_class not in allowed:
+                    return refuse(f"action class '{action_class}' is not "
+                                  f"legal in phase '{cur}'", 7)
+    except C.YamlSubsetError as e:
+        return refuse(f"loop failure: {e}", 7)
     # egress: authorized at decision time; runtool injects the wrapper
     # itself — manual proxy wrappers in argv are always refused so the
     # executed path is exactly what was authorized.

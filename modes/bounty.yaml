@@ -1,5 +1,12 @@
 mode: bounty
-phases: [recon, validate, report]
+phases: [plan, recon, validate, retest, report]
+phase_classes:
+  plan: [passive]
+  recon: [passive, scan]
+  validate: [scan, enum, exploit]
+  retest: [passive, scan, enum]
+  report: []
+objectives_required: true
 report_profile: bounty
 additional_roe:
   denied_actions: [denial of service, social engineering, physical access]

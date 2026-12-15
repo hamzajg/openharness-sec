@@ -409,6 +409,6 @@ illegal in most jurisdictions. The framework's enforcement mechanisms are
 designed to make unauthorized use fail loudly — but responsibility for
 compliance remains with the operator.
 
-Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.7.0 — normative; where any other
+Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.8.0 — normative; where any other
 document conflicts, the spec wins. See `CONTRACTS.md` for the derived
 contract summary and `AGENTS.md` for build/test commands.

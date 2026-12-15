@@ -16,7 +16,7 @@ This is falsifiable and tested:
 > --action-class scan` against a scope of `10.0.0.0/8` must exit 2
 > having performed zero network I/O beyond the (denied) resolution step.
 
-## The three calls
+## The calls
 
 ```bash
 # validate (§3 of spec)
@@ -26,6 +26,9 @@ python3 skills/scope.py --engagement <name> --action=validate
 python3 skills/scope.py --engagement <name> --action=authorize \
     --targets <t,...> --action-class <class> [--tool <tool>] \
     [--egress direct|tor|proxy:<name>]
+
+# advance the engagement loop (§2.2; the only writer of .auth/state.json)
+python3 skills/scope.py --engagement <name> --action=phase --to <phase>
 
 # check current state without granting anything
 python3 skills/scope.py --engagement <name> --action=status
@@ -70,11 +73,37 @@ GATES.md adds.
 | 4 | authorization window closed / quiet-hours violation |
 | 5 | action class denied by ROE or missing human gate |
 | 6 | DNS rebinding / ambiguous resolution detected |
+| 7 | loop violation: unknown/illegal phase, unmet entry criteria, missing exit gate, or a class illegal in the current phase (at authorize or at spawn) |
 
 A refusal also: closes any open sockets by the wrapper, marks the
 attempt in `decisions.log` as `refused` (still hash-chained), and —
 for exit 1 — leaves the halted state untouched. Only `oracle.py clear`
 removes the halt.
+
+## Phase gating (the loop)
+
+The engagement loop (§2) is enforced by this same choke point — there
+is no second gate to bypass. Phase gating is strictly additive: it can
+only refuse more, never permit more.
+
+- Once the loop is armed (the first successful `--action=phase` writes
+  `.auth/state.json`), `authorize` refuses (exit 5) any
+  `--action-class` not listed for `current_phase` in the mode's
+  `phase_classes`. Until armed — and for engagements scaffolded under
+  spec ≤ 1.7.0 that carry no `LOOP.md` — the ≤ 1.7.0 semantics apply
+  unchanged.
+- `scope.py --action=phase --to <phase>` is the only writer of
+  `.auth/state.json` and the only way `current_phase` changes. It
+  verifies the transition against the mode's phase order, the **target**
+  phase's `entry_criteria`, and any `exit_gates` for the phase being
+  exited (mechanics identical to §5.4), then appends a `phase` decision
+  and rewrites the hash-chained state.
+- `runtool.py` re-checks the phase at spawn alongside the window: a
+  decision taken in a phase that has since changed to one where its
+  class is illegal is refused (exit 7) rather than executed.
+- Exit code 7 is reserved for every loop violation. A halt (§9)
+  outranks the loop: while halted, no transition and no authorize
+  succeed.
 
 ## Target resolution rules
 
