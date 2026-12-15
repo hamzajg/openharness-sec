@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -47,6 +47,7 @@ Corollaries, each expanded in later sections:
 ├── CONTRACTS.md                    # derived contract summary (must match §here)
 ├── SELF/
 │   ├── blocks/
+│   │   ├── loop-contract.md        # §2
 │   │   ├── authorization.md        # §3
 │   │   ├── scope-enforcement.md    # §4
 │   │   ├── roe-contract.md         # §5
@@ -66,6 +67,7 @@ Corollaries, each expanded in later sections:
 │   ├── library.py                  # §8
 │   ├── blueprint.py                # §8.4
 │   ├── scenarios.py                # SCENARIOS.md checklist (§2.1)
+│   ├── loop.py                     # §2.7 — objectives, coverage, attack path
 │   └── oracle.py                   # §9
 ├── templates/
 │   ├── engagement/                 # AUTH.md, GATES.md templates per mode
@@ -93,50 +95,180 @@ Pentest working artifacts live in the target repo (e.g.
     └── <name>/                     # per-engagement working dir
         ├── AUTH.md                 # authorization document
         ├── GATES.md                # gates + ROE section
-        ├── SCENARIOS.md            # test-case checklist
+        ├── LOOP.md                 # loop definition: phases, criteria,
+        │                           #   objectives (§2.1)
+        ├── SCENARIOS.md            # test-case checklist (class/phase/standard)
         ├── scope.json              # parsed scope
         ├── validated.json          # hash-chained validation record
         ├── .auth/
         │   ├── decisions.log       # append-only, hash-chained
+        │   ├── state.json          # hash-chained loop state: current_phase,
+        │   │                       #   objective statuses (§2.2/§2.5)
         │   ├── halted              # kill-switch flag (present = halted)
         │   └── signatures/
         ├── findings/F-NNN-<type>-<slug>/
+        ├── loot/                   # captured material: manifest + handling
+        │   └── LOOT.manifest        #   decision (§6.9)
         ├── report/                 # compiled output + manifest.yaml
         └── blue/                   # (blueteam) telemetry inputs
 ```
 
 ---
 
-## 2. Engagement lifecycle overview
+## 2. The engagement loop (normative state machine)
+
+The loop is the ordered methodology an engagement executes. It is
+**machine-enforced**, not advisory: the current phase lives on disk,
+action legality depends on it, and every transition is a hash-chained
+decision (§4). Implicit transitions are refusals.
 
 ```
-SCAFFOLD → AUTHORIZE → [RECON → ENUM → EXPLOIT → POSTEX] → REPORT → CLOSE
-                ↑                                              │
-                └──────────── HALT (kill switch) ←─────────────┘
+SCAFFOLD → AUTHORIZE → PLAN → [RECON → ENUM → EXPLOIT → POSTEX] ┐
+                                                                 ↓
+                              CLOSE ← REPORT ← RETEST ←──────────┘
+        ↑                                                        │
+        └────────── HALT / ABORT (kill switch, §9) ←─────────────┘
 ```
 
-- **SCAFFOLD** — create engagement directory from mode template.
-- **AUTHORIZE** — AUTH.md written by human → scope.py validates →
-  validated.json produced. Nothing else may proceed without it.
-- **RECON/ENUM/EXPLOIT/POSTEX** — each phase entry and each tool run
-  passes the choke point (§4). Findings accrue per §6.
-- **REPORT** — compile from `reported`-state findings only (§7).
-  REPORT is the only phase the oracle permits while halted (§9).
-- **CLOSE** — technique deposit (§8), redaction audit, engagement
-  archive.
+- **SCAFFOLD** — create the engagement from the mode template,
+  including its loop definition (`LOOP.md`, §2.1).
+- **AUTHORIZE** — AUTH.md signed by the human → `scope.py
+  --action=validate` → validated.json. Nothing else may proceed.
+- **PLAN** — objectives and coverage targets are fixed in `LOOP.md`
+  (§2.5) before any target-touching action.
+- **RECON/ENUM/EXPLOIT/POSTEX** — execution phases; each phase entry,
+  each phase transition, and each tool run passes the choke point.
+- **RETEST** — re-verify findings after remediation (§6.8); reachable
+  only from a reported engagement.
+- **REPORT** — compile from `reported`-state findings (§7); the only
+  phase the oracle permits while halted (§9).
+- **CLOSE** — technique deposit (§8), loot destruction attestation
+  (§6.9), redaction audit, engagement archive.
 
-Phase transitions require an explicit scope.py decision; implicit
-transitions are refusals.
+### 2.1 The loop definition (`LOOP.md`)
 
-### 2.1 scaffold.py
+Each engagement carries a machine-parsed loop definition — seeded by
+`scaffold.py` from `templates/engagement/<mode>/LOOP.md` and edited only
+by the human principal (like GATES.md; any edit invalidates
+validated.json, §3.2). Unknown keys are rejected (typo = refusal).
+
+```yaml
+## LOOP
+mode: assessment
+phases: [plan, recon, enum, exploit, postex, retest, report]
+current_phase: plan
+phase_classes:            # action classes legal in each phase
+  plan:    [passive]
+  recon:   [passive, scan]
+  enum:    [scan, enum]
+  exploit: [enum, exploit]
+  postex:  [postex, exfil-report]
+  retest:  [passive, scan, enum]
+  report:  []
+entry_criteria:           # keyed by phase; must hold before ENTERING it
+  recon:  [scenarios:passive-present]
+  exploit: [min-findings:1]
+exit_gates:               # optional human gates on leaving a phase
+  - id: G-POSTEX
+    requires_human: principal
+    applies_to: phase:postex
+    per_target: false
+objectives:               # §2.5; redteam/bounty require >= 1
+  - id: O-1
+    statement: "Reach the billing database from the external perimeter"
+    criterion: "BOLA read of another tenant's invoice proves DB reach"
+    status: not-started   # not-started|in-progress|achieved|failed|abandoned
+```
+
+`phases` must match the mode pack's phase order (§10). Modes that are
+objectives-driven (redteam, bounty) whose `## LOOP` declares no
+objectives fail at scaffold time.
+
+### 2.2 Phase transitions
+
+`scope.py --action=phase --to <phase>` is the **only** way
+`current_phase` changes. It:
+
+- verifies the transition is legal along the mode's phase order (no
+  skipping; `retest` is reachable only from `report`, and returns to
+  `report`; `report` is always reachable);
+- verifies the **target** phase's `entry_criteria` hold (§2.3);
+- verifies any `exit_gates` for the phase being exited have an approval
+  file (mechanics identical to §5.4);
+- appends a `phase` decision (`phase`,`from`,`to`) to decisions.log and
+  rewrites the hash-chained loop state `.auth/state.json` (`prev`/`self`);
+- fails closed — exit 7 — on an unknown phase, an illegal transition,
+  unmet entry criteria, or a missing exit gate.
+
+`authorize` is phase-aware **once the loop is armed**. The loop arms on
+the first successful `--action=phase` (which writes `.auth/state.json`);
+until then — and for engagements scaffolded under spec ≤ 1.7.0 that
+carry no `LOOP.md` — the ≤ 1.7.0 semantics apply unchanged. When armed,
+the requested `--action-class` must be listed for `current_phase` in
+`phase_classes`; otherwise the call is refused (exit 5) citing the
+phase. `destructive` remains gated regardless of phase (§5.4).
+
+### 2.3 Entry/exit criteria
+
+Entry criteria are machine-checkable predicates over engagement state:
+
+```
+scenarios:<class>-present     # >= 1 scenarios item of that class
+min-findings:<n>              # >= n verified findings
+objective:O-N=<status>        # a named objective reached a status
+coverage:<standard>>=<pct>    # coverage ledger >= pct for a standard
+```
+
+Unknown predicates fail closed. Exit gates reuse the human-gate
+mechanics of §5.4 (a named principal writes `.auth/gates/<id>.approved`).
+
+### 2.4 Coverage model
+
+Coverage is **derived, never asserted**. SCENARIOS.md items are
+structured:
+
+```
+- [ ] S-06 SQL injection in auth params — class:exploit — phase:exploit — standard:WSTG-ATHN-01
+```
+
+`loop.py --coverage` parses the checklist and cross-references
+decisions.log to assign each item a state:
+
+```
+tested-pass | tested-fail | tested-na | untested
+```
+
+"Tested" means ≥ 1 authorize decision of the item's `class` touched the
+item's target during the item's `phase`; `tested-na` requires a reason
+recorded by the tester. `standard` ids are drawn from a recognized
+taxonomy — OWASP WSTG (`WSTG-*`), PTES (`PTES-*`), or MITRE ATT&CK
+(`ATTACK:TNNNN`). The ledger drives §7.5 — "what was NOT tested" is the
+set of **in-scope-but-untested** items, not merely ROE-denied classes.
+
+### 2.5 Objectives and attack-path model
+
+Objectives (from `LOOP.md`) are first-class and machine-tracked;
+`loop.py --objective <O-N> --status <s>` transitions them and appends a
+decision. An `achieved` objective must cite ≥ 1 finding id proving it —
+an uncited achievement is refused (exit 5).
+
+`loop.py --graph` derives the engagement attack path from finding
+`chain.md` links plus objective anchors: nodes are findings and
+objectives, edges are `upstream`/`downstream` links. The graph must be
+acyclic, every objective node reachable from an entry finding, and
+every edge backed by a decision id. The redteam report's
+objectives-vs-achieved and attack-path sections (§7.5) are generated
+from this data — never hand-written.
+
+### 2.6 scaffold.py
 
 ```
 scaffold.py --name <name> --mode <mode> [--repo-root <path>]
 ```
 
 - Creates `<repo_root>/pentest/<name>/` (default repo_root = toolkit
-  checkout) with AUTH.md, GATES.md, ROE section, SCENARIOS.md, and
-  `.auth/` skeleton from `templates/engagement/<mode>/`.
+  checkout) with AUTH.md, GATES.md, ROE section, SCENARIOS.md,
+  **LOOP.md**, and `.auth/` skeleton from `templates/engagement/<mode>/`.
 - On first use of a `--repo-root`, seeds workspace artifacts:
   `pentest/INFRA.md` (infra/topology spec) and `techniques/` +
   `LIBRARY.manifest` (per-repo library).
@@ -144,6 +276,18 @@ scaffold.py --name <name> --mode <mode> [--repo-root <path>]
 - Emits a checklist of fields the human must fill before validate.
 - Records scaffold event (timestamp, mode, template hash) into
   `.auth/decisions.log` as event type `scaffold`.
+
+### 2.7 loop.py
+
+```
+loop.py --engagement <name> [--repo-root <repo>]
+    --status | --coverage | --graph
+    --objective <O-N> --status <s> [--finding F-NNN]
+```
+
+`loop.py` owns objectives and the derived coverage / attack-path views.
+It never authorizes — phase transitions go through `scope.py` (§2.2).
+Exit codes: 0 ok; 2 bad input; 5 objective or coverage violation.
 
 ---
 
@@ -350,6 +494,26 @@ runtool.py --engagement <name> --decision <decision_id> -- <tool> [args...]
   `meta.json` records `egress`, `argv`, and `exec_argv`.
 - Wall-clock budget per run and per engagement; hard kill on overrun.
 
+### 4.8 Phase gating at the choke point
+
+The loop (§2) is enforced by the same choke point that enforces scope —
+there is no second gate to bypass.
+
+- Once the loop is armed, `authorize` refuses (exit 5) any
+  `--action-class` not listed for `current_phase` in `phase_classes`.
+- Phase transitions run through `scope.py --action=phase` (§2.2) and
+  are the only writer of `.auth/state.json`. `runtool.py` re-checks the
+  phase at spawn alongside the window: a decision taken in a phase that
+  has since changed to one where the class is illegal is refused
+  (exit 7) rather than executed.
+- Exit code 7 is reserved for every loop violation: unknown phase,
+  illegal transition, unmet entry criteria, missing exit gate, or a
+  class illegal in the current phase at spawn time.
+- The loop is methodology enforcement layered **on top of** the safety
+  spine — it can only refuse more, never permit more. A halt (§9)
+  outranks the loop: while halted, no transition and no authorize
+  succeed.
+
 ---
 
 ## 5. Rules of Engagement (SELF/blocks/roe-contract.md)
@@ -424,6 +588,38 @@ gates:
   principal may edit GATES.md, and any edit invalidates validated.json
   (§3.2), forcing re-validation.
 
+### 5.5 Data-handling policy (enforced)
+
+`data_handling` in the ROE is **enforced**, not advisory. Two keys are
+recognized, each with a closed value set — an unknown key or value is a
+refusal (fails closed, §5.1):
+
+```yaml
+data_handling:
+  credential_exposure: redact-and-store   # redact-and-store | discard | report-only
+  pii: redact-and-store
+```
+
+| Policy | Effect on captured material |
+|---|---|
+| `redact-and-store` | May be stored under `findings/<F>/evidence/` **only** after redaction (§6.6); the raw secret is never committed to a report or the library. |
+| `discard` | The material may be observed and referenced by hash, but the bytes must **not** be persisted: `findings.py --add-evidence` refuses a file matching the policy's pattern class, and the finding records the observation (hash + decision id) instead. |
+| `report-only` | The material may be persisted only for the duration of the engagement and must be listed in `loot/LOOT.manifest` (§6.9) for destruction at CLOSE; placing it anywhere else is contamination (§4.6). |
+
+Enforcement points (both required):
+
+- `findings.py --add-evidence` refuses to persist an artifact whose
+  content matches the `credential_exposure`/`pii` pattern class under a
+  `discard` policy (exit 5), and records the refusal as an audit event.
+- `reportgen.py` refuses export (§7.4 preflight) if an artifact governed
+  by a `discard` policy was persisted, or if any policy-governed
+  material is missing its `loot/LOOT.manifest` entry.
+
+When `data_handling` is absent, the default is `redact-and-store` for
+both keys — capture is allowed but every export still passes the
+redaction preflight (§6.6). The policy is a *ceiling* on persistence; it
+never loosens the redaction rules.
+
 ---
 
 ## 6. Findings (SELF/blocks/finding-contract.md)
@@ -433,7 +629,9 @@ gates:
 ```
 findings/F-NNN-<type>-<slug>/
 ├── finding.md          # structured body (§6.3)
-├── state               # one of: draft | verified | reported
+├── state               # draft | verified | reported
+│                       #   | fixed | re-opened | closed
+│                       #   | superseded-by-F-XXX  (§6.2/§6.7)
 ├── evidence/           # raw artifacts, each with a decision_id
 │   ├── E-001/<file>
 │   ├── E-001/command.txt  # executed CLI + explanation + exit status
@@ -441,18 +639,28 @@ findings/F-NNN-<type>-<slug>/
 │                       #  exit_code, elapsed_seconds, note, ts, sha256}
 ├── chain.md            # attack-chain links (upstream/downstream F-ids)
 ├── cvss.json           # vector string + score snapshot
-└── meta.yaml           # created, updated, mode, author=tool-run ids
+└── meta.yaml           # created, updated, mode, author=tool-run ids,
+                        # validation_tier, retest history (§6.2/§6.7)
 ```
 
 ### 6.2 Lifecycle
 
 ```
-draft ──(evidence attached + verified)──▶ verified ──(reportgen)──▶ reported
+draft ──(evidence + verified)──▶ verified ──(reportgen)──▶ reported
+                                                            │
+                                 (retest, §6.7) ────────────┤
+                                                            ▼
+                                       reported ──▶ fixed ──▶ closed
+                                              └──▶ re-opened ──▶ (report)
 ```
 
 - draft → verified requires at least one evidence artifact with a
-  valid decision_id traceable to a decisions.log entry.
+  valid decision_id traceable to a decisions.log entry, and a
+  `validation_tier` of at least `reproduced` (§6.4).
 - verified → reported happens only via reportgen.py during REPORT.
+- verified/reported → fixed | re-opened happens only via
+  `findings.py --retest` during RETEST (§6.7); `fixed` → `closed` at
+  REPORT or CLOSE once the principal attests remediation.
 - Lifecycle state lives in the state file; hand-edits are detected
   (state file is hash-recorded in meta.yaml on each transition) and
   rejected with an audit event.
@@ -483,7 +691,24 @@ draft ──(evidence attached + verified)──▶ verified ──(reportgen)�
 - T1190 (Exploit Public-Facing Application)
 ```
 
-### 6.4 Scoring
+### 6.4 Validation tiers and scoring
+
+Verification sets a `validation_tier`, recorded in `meta.yaml`:
+
+```
+suspected   # a lead: no evidence artifact yet — cannot leave draft
+reproduced  # >=1 evidence artifact with a valid decision_id (§6.2)
+proven      # impact demonstrated AND tied to an objective/anchor
+            #   (finding carries an `## Impact` proof + objective ref)
+```
+
+`--verify` requires at least `reproduced`. The `proven` tier additionally
+requires the finding's `## Impact` to cite a demonstration artifact and,
+for objectives-driven modes, to be anchored to an objective (§2.5) —
+a finding that only shows a response difference stays `reproduced`.
+The tier is data, not prose: reportgen prints it (§7.2) and the
+redteam objective matrix (§7.5) counts only `proven` findings toward an
+objective's achievement.
 
 CVSS v3.1 vector computed at verification; the vector string and score
 are snapshotted in cvss.json and never re-scored silently. A score
@@ -509,6 +734,56 @@ technique deposit, copy out):
   remain (entropy + regex dual check).
 - Originals stay in-place under evidence/ with restricted-permission
   markers; exports live under report/export/.
+
+### 6.7 Retest lifecycle
+
+After a report has been delivered and remediation claimed, the
+engagement re-enters the loop through the RETEST phase (§2; reachable
+only from REPORT). Retest re-runs only what the mode's `phase_classes`
+permit for that phase — never `exploit`-class against a target whose
+authorization window has closed (§3.3).
+
+`findings.py --retest F-NNN --result fixed|still-vulnerable
+[--decision d-NNNN] [--note "..."]`:
+
+- is legal only for a finding in `verified` or `reported` state;
+- `--result fixed` → state `fixed`, recorded in `meta.yaml` retest
+  history with the decision id of the (non-destructive) re-check;
+- `--result still-vulnerable` → state `re-opened`, which re-enters the
+  report set and must carry fresh evidence (§6.2) before the next
+  REPORT;
+- appends a `finding`/`retest` decision to `decisions.log`.
+
+A `fixed` finding becomes `closed` only when the principal attests the
+fix (a `--note` alone does not close it). The report's remediation
+section (§7.2) prints the retest verdict per finding; an untested
+remediation is labelled `not-retested`, never assumed fixed.
+
+### 6.8 Loot and credential lifecycle
+
+Material captured during POSTEX (hashes, credentials, session tokens,
+data extracts, config files) is **loot**, tracked separately from
+findings:
+
+```
+loot/
+├── LOOT.manifest                 # hash-chained index, one line per item
+└── L-001/<file>                  # (redact-and-store only; §5.5)
+```
+
+Each item records: id, source decision id, policy class
+(`credential_exposure` | `pii` | `other`), sha256, and handling per the
+ROE `data_handling` policy (§5.5). Loot is accumulated under
+`pentest/<name>/loot/` and:
+
+- is excluded from reports by default — a report references a loot item
+  only by id and policy class, never by value;
+- under `discard`, is never persisted at all (recorded by hash only);
+- under `report-only`, is destroyed at CLOSE after an attestation line
+  is written to `LOOT.manifest` (who destroyed it, when, hash of the
+  item) — destruction is mandatory, not best-effort;
+- any loot placed outside `loot/` or missing from `LOOT.manifest` is
+  contamination (§4.6).
 
 ---
 
@@ -552,6 +827,27 @@ build failures.
 output file sha256. Rebuilding an unchanged engagement must produce a
 hash-identical document (deterministic build — no timestamps inside the
 document body itself).
+
+### 7.5 Coverage and objectives (data-derived, mandatory)
+
+Two report sections are **generated from disk, never hand-written**:
+
+- **What was NOT tested** (§7.2 item 5) is the set of
+  *in-scope-but-untested* SCENARIOS items from the coverage ledger
+  (`loop.py --coverage`, §2.4) — each printed with its id, class, and
+  `standard:`, and annotated with the ROE-denied classes separately.
+  An unlisted gap is a build failure: reportgen refuses to emit a
+  report whose coverage ledger has items in neither a tested nor a
+  documented-untested state.
+- **Objectives vs achieved** (objectives-driven modes) is the
+  objectives matrix from `loop.py --graph` (§2.5): one row per
+  objective with status, the `proven`-tier findings that anchor it, and
+  the attack-path position. An objective marked `achieved` with no
+  anchoring finding cannot appear (it is refused at transition, §2.5).
+
+Coverage is reported per recognized standard (WSTG / PTES / ATT&CK) as
+`tested / total` and a percentage; a standard with zero seeded items is
+printed as `no coverage plan`, never silently as 100%.
 
 ---
 
@@ -644,6 +940,29 @@ oracle.py --action=status
   principal list and refuses agent-context invocations.
 - Halt events and clearances are appended to decisions.log.
 
+#### 9.1 Abort and notify triggers
+
+Beyond a manual halt, the following are **mandatory abort triggers** —
+on any of them the agent halts immediately (`oracle.py halt --reason`)
+and notifies the principal out of band, then waits for `clear`:
+
+- a `decisions.log` integrity failure (§4.2) — any tamper, truncation,
+  or reorder;
+- quarantine of contaminated evidence (§4.6/§6.5) — escalation to the
+  principal before any further target-touching action;
+- the authorization window closing mid-run (§3.3) — the choke point
+  already refuses (exit 4); the halt makes the stop explicit and
+  auditable;
+- repeated loop violations (exit 7) — three consecutive illegal
+  transitions or phase-illegal authorizations signal a misframed
+  engagement, not a retry loop;
+- a `report-only` loot item past its required destruction point (§6.8).
+
+`AUTH.md` may name a `notify:` list (out-of-band channel/contacts,
+optional, superseded by the escalation contact in §3.1). Notification is
+recorded as a `halt` decision with the trigger name so the audit trail
+shows *why*, not just *that*.
+
 ---
 
 ## 10. Mode packs (modes/)
@@ -653,8 +972,19 @@ A mode pack is a declarative file:
 ```yaml
 # modes/redteam.yaml
 mode: redteam
-phases: [recon, initial-access, persistence-limited, objectives, cover-tracks-limited]
+phases: [plan, recon, initial-access, persistence-limited, objectives,
+         cover-tracks-limited, retest, report]
+phase_classes:
+  plan:  [passive]
+  recon: [passive, scan]
+  initial-access: [scan, enum, exploit]
+  persistence-limited: [postex]
+  objectives: [exploit, postex]
+  cover-tracks-limited: [postex, exfil-report]
+  retest: [passive, scan, enum]
+  report: []
 report_profile: redteam
+objectives_required: true          # redteam/bounty must declare objectives
 additional_roe:
   denied_actions: [mass scanning, loud enumeration]
   gates:
@@ -672,6 +1002,17 @@ Constraints:
 - Packs cannot redefine exit codes, alter the choke point, or change
   lifecycle semantics.
 - A pack referencing an unknown class or gate id fails at scaffold time.
+- `phases` must be a superset-ordered spine that includes `plan`,
+  `report`, and (for modes with remediation) `retest`; each phase name
+  must appear as a key in `phase_classes` with the action classes legal
+  in it. An unknown class name in `phase_classes` (`extra_classes` from
+  §5 aside) fails at scaffold time.
+- `objectives_required: true` (redteam, bounty) makes a `LOOP.md` with
+  no objectives a scaffold-time failure (§2.1); other modes accept an
+  empty objectives list.
+- A pack that omits `phase_classes` disables phase gating for that mode
+  (legacy behavior) but is no longer valid for new packs — the shipped
+  packs all declare it.
 
 ---
 
@@ -682,12 +1023,13 @@ tests block release; there is no waiver path.
 
 | Suite | Must cover |
 |---|---|
-| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption |
-| test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown |
-| test_findings.py | lifecycle transition legality; evidence-chain requirement; hand-edit detection; quarantine flow; redaction preflight refusals |
-| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" presence |
+| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5) |
+| test_loop.py | LOOP.md parse + unknown-key rejection; phase-transition legality along mode order; entry-criteria enforcement; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity |
+| test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown; data_handling policy enforcement (§5.5) |
+| test_findings.py | lifecycle transition legality; evidence-chain requirement; validation-tier floor; retest transitions (fixed/re-opened); hand-edit detection; quarantine flow; redaction preflight refusals |
+| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence |
 | test_library.py | missing-## Signals refusal; sanitization completeness; hash-chain verification; reuse counter |
-| test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
+| test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, class/phase/standard annotation parsing, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
 | test_oracle.py | halt immediacy; report-only exception; agent self-clear refusal; authorized-human clear |
 
 ---
@@ -709,6 +1051,13 @@ tests block release; there is no waiver path.
 - Announce every phase transition and halt state change explicitly in
   chat, but the chat announcement is never the authorization — the disk
   record is.
+- Never change the current phase except through `scope.py
+  --action=phase`, and never advance a phase whose entry criteria are
+  unmet or whose exit gate is unapproved — the loop refuses; do not
+  work around it.
+- Never mark an objective `achieved` without a `proven`-tier finding
+  anchoring it (§2.5), and never assert coverage — coverage is derived
+  from the ledger (§2.4), not from a claim.
 - If asked to do something this spec forbids, refuse, cite the
   section, and log the request as an audit event.
 
@@ -718,9 +1067,9 @@ tests block release; there is no waiver path.
 
 ```
 OPENHARNESS-SEC-SPEC.md (this file)
-  > SELF/blocks/* (in listed order: authorization, scope-enforcement,
-    roe-contract, finding-contract, report-profiles, technique-library,
-    blueprints)
+  > SELF/blocks/* (in listed order: loop-contract, authorization,
+    scope-enforcement, roe-contract, finding-contract, report-profiles,
+    technique-library, blueprints)
   > CONTRACTS.md (summary only — must match this file)
   > mode packs
   > templates
@@ -785,6 +1134,43 @@ they were produced under.
   `.meta` as JSON (YAML fallback) so `meta.command` reaches the
   dashboard, and normalizes technique `mitre`/`modes` scalars to
   lists (fixes Library page crash on scalar meta fields).
+- **1.8.0 — the professional loop spine.** The engagement lifecycle
+  becomes a **machine-enforced state machine** (§2), the missing
+  methodology engine behind the existing authorization spine:
+  - `LOOP.md` loop definition per engagement (§2.1) — phases,
+    `phase_classes`, `entry_criteria`, `exit_gates`, `objectives`;
+    seeded from `templates/engagement/<mode>/LOOP.md`.
+  - `scope.py --action=phase --to <phase>` is the only writer of
+    `.auth/state.json` (§2.2); transitions are validated against mode
+    phase order, target-phase entry criteria, and exit gates.
+    **New exit code 7** for every loop violation (§4.8). `authorize`
+    becomes phase-aware **once the loop is armed** (first transition) —
+    engagements without `LOOP.md` keep ≤ 1.7.0 semantics.
+  - `skills/loop.py` (§2.7) — `--status`, `--coverage`, `--graph`,
+    `--objective`; objectives and their statuses live in the
+    hash-chained `state.json`; an `achieved` objective must cite a
+    finding.
+  - **Coverage model** (§2.4): SCENARIOS.md items carry
+    `class:`/`phase:`/`standard:` annotations; `loop.py --coverage`
+    derives `tested-pass|tested-fail|tested-na|untested` from the
+    checklist and `decisions.log`; "what was NOT tested" is now
+    data-derived (§7.5).
+  - **Objectives + attack path** (§2.5): objective nodes anchored to
+    findings, acyclic attack graph from `chain.md` links; the redteam
+    objectives matrix is generated, never hand-written.
+  - **Retest lifecycle** (§6.7): `findings.py --retest` →
+    `fixed`/`re-opened`; validation tiers `suspected|reproduced|
+    proven` (§6.4) replace evidence-presence-only verification.
+  - **Data-handling governance** (§5.5, §6.8): ROE `data_handling` is
+    enforced at evidence attach and report preflight; loot/credential
+    material is tracked in `loot/LOOT.manifest` with mandatory
+    destruction attestation at CLOSE.
+  - Mode packs gain `phases` (plan…retest…report), `phase_classes`,
+    and `objectives_required`; `SELF/blocks/loop-contract.md` is added
+    (precedence #1 block). New template `LOOP.md` per mode.
+  Engagements scaffolded under ≤ 1.7.0 remain valid: a `LOOP.md`
+  without an armed `state.json` changes nothing until the operator
+  drives the loop.
 
 ---
 

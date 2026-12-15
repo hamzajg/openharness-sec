@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.7.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.8.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -9,7 +9,7 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   (hash chains, YAML-subset parser, redaction). Public skills:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
   `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
-  `scenarios.py`, `serve.py`, `oracle.py`.
+  `scenarios.py`, `loop.py`, `serve.py`, `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
 - `templates/` — engagement/bounty/report skeletons.
@@ -36,8 +36,9 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   changes; `/api/evidence` serves capped evidence file text.
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
-  GATES.md, SCENARIOS.md, scope.json, validated.json, `.auth/`,
-  findings/, report/). `sources/` itself is gitignored.
+  GATES.md, SCENARIOS.md, LOOP.md, scope.json, validated.json, `.auth/`
+  incl. `state.json`, findings/, loot/, report/). `sources/` itself is
+  gitignored.
 - `tests/` — offline unittest/pytest suites.
 
 ## Commands
@@ -67,8 +68,14 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   Manual proxy wrappers in argv are refused; never hand-wrap tools.
 - Exit codes for scope.py: 0 ok, 1 halted/no-validation, 2 out-of-scope,
   3 invalid authorization, 4 window closed/quiet hours, 5 ROE/gate
-  denial, 6 resolution rebinding/ambiguous.
+  denial, 6 resolution rebinding/ambiguous, 7 loop violation.
+- The engagement loop (§2) is machine-enforced: `LOOP.md` defines
+  phases/`phase_classes`/criteria; `.auth/state.json` holds the current
+  phase. Phase changes go **only** through `scope.py --action=phase`.
+  Once armed, `authorize` refuses a class illegal in the current phase
+  (and `runtool.py` re-checks at spawn).
 - Findings are directories with lifecycle `draft → verified →
-  reported`; `reported` only via reportgen.py.
+  reported`; retest adds `fixed | re-opened → closed`. `reported` only
+  via reportgen.py; retest only via `findings.py --retest`.
 - Reports are compiled deterministically — no timestamps in the body.
 - No AI attribution in commits/PRs.

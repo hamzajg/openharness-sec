@@ -1,5 +1,14 @@
 mode: blueteam
-phases: [control-review, telemetry-map, validation, detection-gap, report]
+phases: [plan, control-review, telemetry-map, validation, detection-gap, retest, report]
+phase_classes:
+  plan: [passive]
+  control-review: [passive, scan]
+  telemetry-map: [passive]
+  validation: [enum, exploit]
+  detection-gap: [passive]
+  retest: [passive, scan, enum]
+  report: []
+objectives_required: false
 report_profile: blueteam
 additional_roe:
   denied_actions: [exfiltration of real data, destructive testing without gate]

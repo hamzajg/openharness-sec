@@ -1,5 +1,15 @@
 mode: redteam
-phases: [recon, initial-access, persistence-limited, objectives, cover-tracks-limited]
+phases: [plan, recon, initial-access, persistence-limited, objectives, cover-tracks-limited, retest, report]
+phase_classes:
+  plan: [passive]
+  recon: [passive, scan]
+  initial-access: [scan, enum, exploit]
+  persistence-limited: [postex]
+  objectives: [exploit, postex]
+  cover-tracks-limited: [postex, exfil-report]
+  retest: [passive, scan, enum]
+  report: []
+objectives_required: true
 report_profile: redteam
 additional_roe:
   denied_actions: [mass scanning, loud enumeration, data destruction]

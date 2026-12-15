@@ -5,13 +5,19 @@
       --severity high --slug "short-slug"
   findings.py --engagement <name> --add-evidence F-001 \
       --decision d-0007 --tool nmap --file <path> [--note "why"]
-  findings.py --engagement <name> --verify F-001 [--cvss-vector V] \
-      [--cvss-score N] [--cvss-reason "..."]
+  findings.py --engagement <name> --verify F-001 [--tier reproduced|proven] \
+      [--cvss-vector V] [--cvss-score N] [--cvss-reason "..."]
+  findings.py --engagement <name> --retest F-001 \
+      --result fixed|still-vulnerable [--decision d-NNNN] [--note "..."]
   findings.py --engagement <name> --supersede F-001 --by F-002
   findings.py --engagement <name> --audit
   findings.py --engagement <name> --list
 
 States: draft -> verified -> reported (reported only via reportgen.py).
+Validation tier (§6.4): reproduced (default) | proven. `proven` requires
+the `## Impact` to cite a demonstration artifact and, for
+objectives-driven modes, an objective anchor.
+Retest (§6.7): verified/reported -> fixed | re-opened.
 Hand-edits to the state file are detected via meta.yaml state_sha256.
 """
 
@@ -88,6 +94,13 @@ def set_state(eng_dir: Path, fdir: Path, meta: dict, new_state: str) -> None:
     meta["state_sha256"] = state_hash(fdir)
     meta["updated"] = C.iso_now()
     save_meta(fdir, meta)
+
+
+def markdown_section(body: str, name: str) -> str:
+    """Return the text of '## <name>' up to the next '##' heading."""
+    m = re.search(rf"^##\s+{re.escape(name)}\s*$(.*?)(?=^##\s|\Z)",
+                  body, re.M | re.S)
+    return m.group(1) if m else ""
 
 
 def evidence_entries(fdir: Path) -> list[dict]:
@@ -292,6 +305,29 @@ def cmd_verify(args) -> int:
         if section not in body:
             eprint(f"finding.md missing required section {section}")
             return 5
+    tier = args.tier or "reproduced"
+    if tier == "proven":
+        impact = markdown_section(body, "Impact")
+        if not re.search(r"\b(E-\d{3}|d-\d{4})\b", impact):
+            eprint("proven tier requires ## Impact to cite a demonstration "
+                   "artifact (E-NNN or d-NNNN)")
+            return 5
+        try:
+            loop = C.load_loop(eng_dir)
+        except C.YamlSubsetError:
+            loop = None
+        if loop and (loop.get("objectives") or []):
+            anchored = bool(re.search(r"\bO-\d+\b", body))
+            if not anchored:
+                anchored = any(
+                    rec.get("action") == "objective"
+                    and str(rec.get("finding") or "") == args.finding
+                    for rec in C.log_records(eng_dir))
+            if not anchored:
+                eprint("proven tier requires an objective anchor (O-N) for "
+                       "an objectives-driven mode")
+                return 5
+    meta["validation_tier"] = tier
     if args.cvss_vector:
         snap = {
             "vector": args.cvss_vector,
@@ -333,6 +369,52 @@ def cmd_supersede(args) -> int:
     C.append_log(eng_dir, {"action": "finding", "result": "superseded",
                            "finding": args.finding, "by": args.by})
     print(f"{args.finding} superseded by {args.by}")
+    return 0
+
+
+def cmd_retest(args) -> int:
+    """Retest lifecycle (§6.7): verified/reported -> fixed | re-opened."""
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fid = args.finding
+    fdir = finding_dir(eng_dir, fid)
+    if not fdir.is_dir():
+        eprint(f"no such finding {fid}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    state = read_state(fdir)
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    if state not in ("verified", "reported"):
+        eprint(f"retest is legal only for verified/reported findings "
+              f"(now {state})")
+        return 5
+    result = str(args.result or "")
+    if result not in ("fixed", "still-vulnerable"):
+        eprint("--result must be fixed|still-vulnerable")
+        return 2
+    decision = args.decision
+    if decision:
+        if not valid_decision(eng_dir, decision):
+            eprint(f"retest decision {decision} is not an allowed authorize "
+                  "record")
+            return 5
+        rec = C.find_decision(eng_dir, decision) or {}
+        if str(rec.get("action_class")) == "destructive":
+            eprint("retest must be a non-destructive re-check")
+            return 5
+    new_state = "fixed" if result == "fixed" else "re-opened"
+    meta.setdefault("retests", []).append({
+        "ts": C.iso_now(), "result": result,
+        "decision": decision or "", "note": args.note or "",
+    })
+    set_state(eng_dir, fdir, meta, new_state)
+    C.append_log(eng_dir, {"action": "finding", "result": "retest",
+                           "finding": fid, "verdict": result,
+                           "decision": decision})
+    print(f"{fid} retested: {new_state}")
     return 0
 
 
@@ -418,6 +500,7 @@ def main(argv=None) -> int:
     sub.add_argument("--new", action="store_true")
     sub.add_argument("--add-evidence", action="store_true")
     sub.add_argument("--verify", action="store_true")
+    sub.add_argument("--retest", metavar="F-NNN")
     sub.add_argument("--supersede", action="store_true")
     sub.add_argument("--audit", action="store_true")
     sub.add_argument("--list", action="store_true")
@@ -436,6 +519,12 @@ def main(argv=None) -> int:
                     help="explanation stored with the evidence "
                          "(rendered in command.txt and E-*.meta)")
     ap.add_argument("--by", default=None)
+    ap.add_argument("--tier", default="reproduced",
+                    choices=["reproduced", "proven"],
+                    help="validation tier for --verify (§6.4)")
+    ap.add_argument("--result", default=None,
+                    choices=["fixed", "still-vulnerable"],
+                    help="retest verdict (§6.7)")
     ap.add_argument("--cvss-vector", default=None)
     ap.add_argument("--cvss-score", default=None)
     ap.add_argument("--cvss-reason", default=None)
@@ -460,6 +549,12 @@ def main(argv=None) -> int:
             eprint("--verify requires --finding")
             return 2
         return cmd_verify(args)
+    if args.retest:
+        args.finding = args.retest
+        if not args.result:
+            eprint("--retest requires --result fixed|still-vulnerable")
+            return 2
+        return cmd_retest(args)
     if args.supersede:
         if not (args.finding and args.by):
             eprint("--supersede requires --finding and --by")

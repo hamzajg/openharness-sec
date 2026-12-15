@@ -6,6 +6,7 @@ from unittest import mock
 from pathlib import Path
 
 import helpers as H
+import _common as C
 import scenarios as SC
 
 
@@ -66,6 +67,18 @@ class TestScenarios(ScenarioBase):
                            ["--engagement", self.name,
                             "--repo-root", str(self.tmp), "--status"])
         self.assertIn("2/", out)
+
+
+class TestScenarioAnnotations(ScenarioBase):
+    def test_class_phase_standard_parsed(self):
+        text = (self.eng / "SCENARIOS.md").read_text()
+        items = {i["id"]: i for i in C.parse_scenario_items(text)}
+        s6 = items["S-06"]
+        self.assertEqual(s6["action_class"], "exploit")
+        self.assertEqual(s6["phase"], "exploit")
+        self.assertEqual(s6["standard"], "WSTG-ATHN-01")
+        self.assertEqual(items["S-04"]["phase"], "recon")
+        self.assertTrue(items["S-14"]["standard"].startswith("ATTACK:"))
 
 
 class TestWorkspaceSeeding(ScenarioBase):

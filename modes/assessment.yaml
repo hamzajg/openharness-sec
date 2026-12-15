@@ -1,5 +1,14 @@
 mode: assessment
-phases: [recon, enum, exploit, postex, report]
+phases: [plan, recon, enum, exploit, postex, retest, report]
+phase_classes:
+  plan: [passive]
+  recon: [passive, scan]
+  enum: [scan, enum]
+  exploit: [enum, exploit]
+  postex: [postex, exfil-report]
+  retest: [passive, scan, enum]
+  report: []
+objectives_required: false
 report_profile: assessment
 additional_roe:
   denied_actions: [denial of service, persistence]

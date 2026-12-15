@@ -98,3 +98,33 @@ of truth — the count is recomputed, not stored.
 `connections/minute`, optionally qualified `per host`. `runtool.py`
 converts these to a per-host token bucket and enforces them in the
 wrapper regardless of tool cooperation.
+
+## Data handling (enforced)
+
+`data_handling` is **enforced**, not advisory. Two keys are recognized,
+each with a closed value set — an unknown key or value is a refusal
+(fails closed):
+
+```yaml
+data_handling:
+  credential_exposure: redact-and-store   # redact-and-store|discard|report-only
+  pii: redact-and-store
+```
+
+| Policy | Effect on captured material |
+|---|---|
+| `redact-and-store` | May be stored under `findings/<F>/evidence/` only after redaction (§6.6); the raw secret never reaches a report or the library. |
+| `discard` | May be observed and referenced by hash, but the bytes must not be persisted: `findings.py --add-evidence` refuses a file matching the policy's pattern class (exit 5) and records the observation (hash + decision id) instead. |
+| `report-only` | May be persisted only for the engagement duration and must be listed in `loot/LOOT.manifest` (§6.8) for destruction at CLOSE; anywhere else is contamination (§4.6). |
+
+Enforcement points (both required):
+
+- `findings.py --add-evidence` refuses to persist a `discard`-policy
+  artifact (exit 5) and logs the refusal as an audit event.
+- `reportgen.py` refuses export (§7.4 preflight) if a `discard`-policy
+  artifact was persisted, or if policy-governed material lacks its
+  `loot/LOOT.manifest` entry.
+
+When `data_handling` is absent, the default is `redact-and-store` for
+both keys. The policy is a *ceiling* on persistence; it never loosens
+the redaction rules.

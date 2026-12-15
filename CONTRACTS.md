@@ -1,13 +1,14 @@
 # CONTRACTS.md — openharness-sec
 
 Contract inventory and sync status. The governing specification is
-`OPENHARNESS-SEC-SPEC.md` v1.7.0 (single-source, normative). This file is a
+`OPENHARNESS-SEC-SPEC.md` v1.8.0 (single-source, normative). This file is a
 derived summary only — where it conflicts with the spec, the spec wins.
 
 ## Owned contracts (sec-specific, normative order)
 
 | Contract | File | Spec section | Implemented by |
 |---|---|---|---|
+| Engagement loop | `SELF/blocks/loop-contract.md` | §2 | `skills/scope.py --action=phase`, `skills/loop.py` |
 | Authorization | `SELF/blocks/authorization.md` | §3 | `skills/scope.py --action=validate` |
 | Scope enforcement | `SELF/blocks/scope-enforcement.md` | §4 | `skills/scope.py`, `skills/runtool.py` |
 | ROE | `SELF/blocks/roe-contract.md` | §5 | `skills/scope.py`, `skills/runtool.py` |
@@ -35,7 +36,7 @@ invariants natively:
 | Upstream concern | Sec equivalent |
 |---|---|
 | evidence bundles / hash manifests (evidence.md) | `finding-contract.md` §6 — evidence dirs with sha256 `.meta`, `decisions.log` digest in `manifest.yaml` |
-| gates / loop state (delivery-loop.md) | `roe-contract.md` §5 — ROE grammar, human gates, quiet hours; lifecycle in spec §2 |
+| gates / loop state (delivery-loop.md) | `loop-contract.md` §2 — machine-enforced phase state machine, `LOOP.md`, `.auth/state.json`; ROE gates/quiet-hours in `roe-contract.md` §5 |
 | audit verdicts (delivery-audit.md) | append-only hash-chained `decisions.log` audit events (`finding-audit`, `refused`, `halt`, `clear`) |
 
 If a genuinely shared contract is vendored later, copy it verbatim into
@@ -47,9 +48,9 @@ conflict with the engagement lifecycle in spec §2.
 ## Precedence (spec §13)
 
 1. `OPENHARNESS-SEC-SPEC.md` — this file's parent spec
-2. `SELF/blocks/*` in listed order: authorization, scope-enforcement,
-   roe-contract, finding-contract, report-profiles, technique-library,
-   blueprints
+2. `SELF/blocks/*` in listed order: loop-contract, authorization,
+   scope-enforcement, roe-contract, finding-contract, report-profiles,
+   technique-library, blueprints
 3. `CONTRACTS.md` (this summary — must match the spec)
 4. mode packs (`modes/*.yaml`)
 5. templates (`templates/`)
@@ -60,10 +61,12 @@ conflict with the engagement lifecycle in spec §2.
 Three components carry the safety load. Each has tests in `tests/` and
 each suite runs fully offline (loopback/fixtures only):
 
-1. `skills/scope.py` — choke point, exit codes 0–6
+1. `skills/scope.py` — choke point, exit codes 0–7 (7 = loop violation,
+   §2/§4.8); the only writer of `.auth/state.json`
 2. `skills/scope.py --action=validate` + `skills/oracle.py` —
    authorization validation and kill switch
-3. `skills/runtool.py` — ROE merge + scope re-check before any spawn
+3. `skills/runtool.py` — ROE merge + scope/phase re-check before any
+   spawn
 
 A change to any of the three not covered by an updated test is a broken
 build, regardless of whether the suite passes.
