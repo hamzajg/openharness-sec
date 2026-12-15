@@ -4,7 +4,7 @@ Only the principal may edit this file. Any edit forces re-validation.
 
 ## LOOP
 mode: assessment
-phases: [plan, recon, enum, exploit, postex, retest, report]
+phases: [plan, recon, enum, exploit, postex, retest, report, close]
 current_phase: plan
 phase_classes:
   plan: [passive]
@@ -14,7 +14,17 @@ phase_classes:
   postex: [postex, exfil-report]
   retest: [passive, scan, enum]
   report: []
+  close: []
 entry_criteria:
   recon: [scenarios:passive-present]
+  close: [changes:none-unreverted, assets:resolved]
+exit_criteria:
+  exploit: [findings:min-tier=reproduced]
 exit_gates: []
+timebox:
+  recon: 2h
+  enum: 4h
+  exploit: 8h
+  postex: 4h
+  report: 4h
 objectives: []

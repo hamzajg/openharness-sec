@@ -559,11 +559,53 @@ def cmd_authorize(args) -> int:
         eprint(f"loop failure (fail closed): {e}")
         return 7
 
+    # time-box drawdown (§2.8): once the loop is armed and the current
+    # phase's dwell budget is exhausted, target-touching actions are
+    # refused (passive is always permitted).
+    if loop is not None:
+        over, tb_detail = C.phase_over_budget(eng_dir, loop, now)
+        if over and action_class != "passive":
+            C.append_log(eng_dir, {
+                "action": "authorize", "result": "refused",
+                "reason": "time-box", "exit": 7,
+                "action_class": action_class})
+            eprint(f"time-box exceeded ({tb_detail}) — only passive "
+                   "permitted; transition to report")
+            return 7
+
     targets = [t.strip() for t in str(args.targets or "").split(",")
                if t.strip()]
     if not targets:
         eprint("no targets given")
         return 2
+
+    # scope-drift guard (§4.8): once the asset register exists, authorize
+    # refuses any target the register holds out-of-scope/unknown and
+    # unadjudicated — a target cannot be "discovered into scope".
+    if C.assets_manifest_path(eng_dir).exists():
+        try:
+            assets = C.load_assets(eng_dir)
+        except C.YamlSubsetError as e:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": f"asset register: {e}",
+                                   "exit": 7})
+            eprint(f"asset register tamper (fail closed): {e}")
+            return 7
+        drifted = {str(a.get("target")) for a in assets
+                   if a.get("classification") in ("out-of-scope", "unknown")
+                   and str(a.get("adjudication") or "pending") == "pending"}
+        hit = [t for t in targets if t in drifted]
+        if hit:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "scope drift",
+                                   "exit": 6, "targets": hit,
+                                   "action_class": action_class})
+            for t in hit:
+                eprint(f"target {t}: recorded out-of-scope/unknown and "
+                       "unadjudicated in ASSETS.manifest (scope drift)")
+            return 6
 
     # quiet hours
     if C.quiet_hours_active(roe.get("quiet_hours"), now) \
@@ -727,9 +769,19 @@ def cmd_phase(args) -> int:
     to_report = target == "report" and target != current
     retest_flow = ((current == "report" and target == "retest")
                    or (current == "retest" and target == "report"))
-    if not (forward_one or to_report or retest_flow):
+    # close (§2/§2.1): report -> close is legal only when close is a
+    # declared phase (the terminal phase).
+    to_close = (target == "close" and current == "report"
+                and "close" in phases)
+    if not (forward_one or to_report or retest_flow or to_close):
         return _phase_refuse(
             eng_dir, f"illegal transition {current} -> {target}", 7)
+    # 4b. exit criteria for the phase being left (§2.3) — machine "done".
+    for pred in (loop.get("exit_criteria") or {}).get(current, []):
+        ok, detail = C.eval_predicate(eng_dir, loop, str(pred))
+        if not ok:
+            return _phase_refuse(
+                eng_dir, f"exit criterion unmet for {current}: {detail}", 7)
     # 5. entry criteria for the target phase must hold
     for pred in (loop.get("entry_criteria") or {}).get(target, []):
         ok, detail = C.eval_predicate(eng_dir, loop, str(pred))
@@ -742,6 +794,15 @@ def cmd_phase(args) -> int:
             if not C.exit_gate_approved(eng_dir, g):
                 return _phase_refuse(
                     eng_dir, f"exit gate {g.get('id')} not approved", 7)
+    # 6b. time-box drawdown (§2.8): an over-budget phase may only leave
+    # toward report (report's own budget never blocks leaving toward
+    # close).
+    over, tb_detail = C.phase_over_budget(eng_dir, loop)
+    if over and target != "report" \
+            and not (current == "report" and target == "close"):
+        return _phase_refuse(
+            eng_dir, f"time-box exceeded: {tb_detail}; only -> report "
+            "permitted", 7)
     # 7. commit: append decision + rewrite hash-chained state
     merged = {}
     for o in (loop.get("objectives") or []):
@@ -750,7 +811,7 @@ def cmd_phase(args) -> int:
         for k, v in (lstate.get("objectives") or {}).items():
             merged[str(k)] = str(v)
     C.append_log(eng_dir, {"action": "phase", "from": current, "to": target})
-    C.write_loop_state(eng_dir, target, merged)
+    C.write_loop_state(eng_dir, target, merged, phase_changed=True)
     print(target)
     return 0
 

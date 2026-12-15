@@ -1,5 +1,5 @@
 mode: assessment
-phases: [plan, recon, enum, exploit, postex, retest, report]
+phases: [plan, recon, enum, exploit, postex, retest, report, close]
 phase_classes:
   plan: [passive]
   recon: [passive, scan]
@@ -8,6 +8,13 @@ phase_classes:
   postex: [postex, exfil-report]
   retest: [passive, scan, enum]
   report: []
+  close: []
+timebox:
+  recon: 2h
+  enum: 4h
+  exploit: 8h
+  postex: 4h
+  report: 4h
 objectives_required: false
 report_profile: assessment
 additional_roe:

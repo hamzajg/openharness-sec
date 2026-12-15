@@ -48,6 +48,8 @@ Everything else in this toolkit exists to serve that principle:
 │   │   ├── scope-enforcement.md     # the choke point: scope.py spec
 │   │   ├── roe-contract.md          # rules of engagement grammar + defaults
 │   │   ├── finding-contract.md      # findings as directories, lifecycle, scoring
+│   │   ├── loop-contract.md         # LOOP.md grammar, exit criteria, timebox
+│   │   ├── asset-change-contract.md # asset register + scope drift, change cleanup
 │   │   ├── report-profiles.md       # per-mode report compilation rules
 │   │   ├── technique-library.md     # knowledge deposit + reuse contract
 │   │   └── blueprints.md            # engagement-pattern learning contract (§8.4)
@@ -56,13 +58,16 @@ Everything else in this toolkit exists to serve that principle:
 │       └── redaction-list.txt       # global redaction patterns
 ├── skills/
 │   ├── scaffold.py                  # engagement scaffolding
-│   ├── scope.py                     # THE CHOKE POINT — validate/authorize/audit
+│   ├── scope.py                     # THE CHOKE POINT — validate/authorize/phase/audit
 │   ├── runtool.py                   # tool execution wrapper (rate-limits, budget)
 │   ├── findings.py                  # finding lifecycle + CVSS + redaction
 │   ├── reportgen.py                 # report compilation from findings
 │   ├── library.py                   # technique library ingest/suggest/export
 │   ├── blueprint.py                 # engagement blueprints: distill/seal/suggest
 │   ├── scenarios.py                 # SCENARIOS.md checklist tracking
+│   ├── loop.py                      # objectives, coverage ledger, attack path
+│   ├── assets.py                    # discovered-asset register + scope drift
+│   ├── changes.py                   # tester-introduced-change register + cleanup
 │   ├── serve.py                     # read-only JSON API + SPA host (:7338)
 │   └── oracle.py                    # halt/clear kill switch
 ├── templates/
@@ -92,10 +97,13 @@ sources/<repo>/                  # e.g. sources/example-lab/
     └── <name>/                  # per-engagement working dir
         ├── AUTH.md              # authorization document
         ├── GATES.md             # gates + ROE section
+        ├── LOOP.md              # objective/coverage loop spec + timebox
         ├── SCENARIOS.md         # test-case checklist
         ├── scope.json           # parsed scope
         ├── validated.json       # hash-chained validation record
         ├── .auth/               # signatures, decisions.log, halted
+        ├── assets/              # ASSETS.manifest — discovered assets + drift
+        ├── changes/             # CHANGES.manifest — introduced-change register
         ├── findings/            # F-NNN-<type>-<slug>/ directories
         └── report/              # compiled output + manifest.yaml
 ```
@@ -372,7 +380,10 @@ python3 -m pytest tests/ -q
 
 | Suite | Covers |
 |---|---|
-| test_scope.py | choke point: out-of-scope refusal, deny shadowing, wildcard depth, rebinding, halt, append-only decisions.log |
+| test_scope.py | choke point: out-of-scope refusal, deny shadowing, wildcard depth, rebinding, halt, append-only decisions.log, scope-drift refusal, timebox refusal |
+| test_loop.py | LOOP.md grammar, objective/coverage ledger, exit criteria, close phase, phase/timebox stamps |
+| test_assets.py | discovered-asset register, derived drift classification, adjudication, choke-point consumption |
+| test_changes.py | introduced-change register, revert plan, attestation, CLOSE cleanup refusal |
 | test_roe.py | ROE grammar, fail-closed defaults, gate lines, rate conversion, noise ceiling |
 | test_findings.py | lifecycle transitions, evidence chain, redaction preflight, CVSS snapshots |
 | test_reportgen.py | traceability, skeleton order, redaction residual, rebuild hash-match |
@@ -409,6 +420,6 @@ illegal in most jurisdictions. The framework's enforcement mechanisms are
 designed to make unauthorized use fail loudly — but responsibility for
 compliance remains with the operator.
 
-Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.8.0 — normative; where any other
+Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.9.0 — normative; where any other
 document conflicts, the spec wins. See `CONTRACTS.md` for the derived
 contract summary and `AGENTS.md` for build/test commands.

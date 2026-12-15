@@ -10,6 +10,7 @@ import _common as C
 import scope as S
 import loop as LOOP
 import findings as F
+import assets as A
 
 
 def write_loop(eng, text):
@@ -313,6 +314,172 @@ class TestStatusView(LoopBase):
                                          "--coverage"])
         self.assertEqual(rc, 0, err)
         self.assertIn("items:", out)
+
+
+CLOSE_LOOP = """# LOOP.md
+## LOOP
+mode: assessment
+phases: [plan, recon, report, close]
+current_phase: plan
+phase_classes:
+  plan: [passive]
+  recon: [passive, scan]
+  report: []
+  close: []
+entry_criteria:
+exit_gates: []
+objectives: []
+"""
+
+TIMEBOX_LOOP = """# LOOP.md
+## LOOP
+mode: assessment
+phases: [plan, recon, enum, report]
+current_phase: plan
+phase_classes:
+  plan: [passive]
+  recon: [passive, scan]
+  enum: [scan, enum]
+  report: []
+entry_criteria:
+exit_gates: []
+timebox:
+  recon: 1m
+"""
+
+
+class TestExitCriteria(LoopBase):
+    def test_exit_criteria_and_timebox_parsed(self):
+        loop = C.load_loop(self.eng)
+        self.assertEqual(loop["exit_criteria"]["exploit"],
+                         ["findings:min-tier=reproduced"])
+        self.assertEqual(loop["timebox"]["recon"], 2 * 3600)
+
+    def test_unmet_exit_criterion_refused_exit7(self):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "exit_gates: []",
+            "exit_criteria:\n  plan: [min-findings:1]\nexit_gates: []"))
+        rc, _, err = self.phase("recon")
+        self.assertEqual(rc, 7)
+        self.assertIn("exit criterion", err)
+        self.assertFalse((self.eng / ".auth" / "state.json").exists())
+
+    def test_met_exit_criterion_allows(self):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "exit_gates: []",
+            "exit_criteria:\n  plan: [assets:resolved]\nexit_gates: []"))
+        rc, _, err = self.phase("recon")
+        self.assertEqual(rc, 0, err)
+
+    def test_unknown_timebox_phase_rejected(self):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "exit_gates: []", "exit_gates: []\ntimebox:\n  nowhere: 2h"))
+        with self.assertRaises(C.YamlSubsetError):
+            C.load_loop(self.eng)
+
+    def test_bad_timebox_duration_rejected(self):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "exit_gates: []", "exit_gates: []\ntimebox:\n  recon: soon"))
+        with self.assertRaises(C.YamlSubsetError):
+            C.load_loop(self.eng)
+
+
+class TestCloseTransition(LoopBase):
+    def test_close_reachable_from_report(self):
+        write_loop(self.eng, CLOSE_LOOP)
+        self.assertEqual(self.phase("report")[0], 0)
+        rc, out, err = self.phase("close")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "close")
+        self.assertEqual(self.state()["current_phase"], "close")
+
+    def test_close_not_from_non_report(self):
+        write_loop(self.eng, CLOSE_LOOP)
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
+        self.assertIn("illegal transition", err)
+
+    def test_close_requires_declared_phase(self):
+        write_loop(self.eng, BASE_LOOP)  # no close phase
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
+        self.assertIn("unknown phase", err)
+
+    def test_close_blocked_by_unadjudicated_drift(self):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "entry_criteria:",
+            "entry_criteria:\n  close: [assets:resolved]"))
+        rc, out, err = H.authorize(self.name, self.tmp, "10.10.3.21", "scan")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.run(A.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--discover", "--target",
+                                    "172.16.0.1", "--decision", out.strip()])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.phase("report")[0], 0)
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
+        self.assertIn("entry criterion", err)
+
+
+class TestStateStamps(LoopBase):
+    def test_armed_at_and_phase_entered_stamped(self):
+        self.assertEqual(self.phase("recon")[0], 0)
+        s = self.state()
+        self.assertTrue(s["armed_at"])
+        self.assertEqual(s["armed_at"], s["phase_entered_at"])
+
+    def test_non_change_write_preserves_stamps(self):
+        self.assertEqual(self.phase("recon")[0], 0)
+        s1 = self.state()
+        C.write_loop_state(self.eng, "recon", {}, phase_changed=False)
+        s2 = self.state()
+        self.assertEqual(s2["armed_at"], s1["armed_at"])
+        self.assertEqual(s2["phase_entered_at"], s1["phase_entered_at"])
+        self.assertEqual(s2["prev"], s1["self"])
+
+    def test_phase_change_preserves_armed_at(self):
+        self.assertEqual(self.phase("recon")[0], 0)
+        s1 = self.state()
+        self.assertEqual(self.phase("enum")[0], 0)
+        s2 = self.state()
+        self.assertEqual(s2["armed_at"], s1["armed_at"])
+        self.assertTrue(s2["phase_entered_at"])
+
+
+class TestTimebox(LoopBase):
+    def _arm_and_backdate(self, entered="2020-01-01T00:00:00Z"):
+        write_loop(self.eng, TIMEBOX_LOOP)
+        self.assertEqual(self.phase("recon")[0], 0)
+        p = self.eng / ".auth" / "state.json"
+        st = json.loads(p.read_text())
+        st["phase_entered_at"] = entered
+        st["self"] = C.record_self_hash(st)
+        p.write_text(json.dumps(st))
+
+    def test_over_budget_detected(self):
+        self.assertEqual(self.phase("recon")[0], 0)
+        loop = C.load_loop(self.eng)
+        over, detail = C.phase_over_budget(self.eng, loop,
+                                           now="2090-06-01T00:00:00Z")
+        self.assertTrue(over, detail)
+
+    def test_within_budget_not_over(self):
+        self.assertEqual(self.phase("recon")[0], 0)
+        loop = C.load_loop(self.eng)
+        over, detail = C.phase_over_budget(self.eng, loop)
+        self.assertFalse(over, detail)
+
+    def test_transition_refused_when_over_budget(self):
+        self._arm_and_backdate()
+        rc, _, err = self.phase("enum")
+        self.assertEqual(rc, 7)
+        self.assertIn("time-box exceeded", err)
+
+    def test_over_budget_may_leave_to_report(self):
+        self._arm_and_backdate()
+        rc, _, err = self.phase("report")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.state()["current_phase"], "report")
 
 
 if __name__ == "__main__":

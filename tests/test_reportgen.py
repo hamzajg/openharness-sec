@@ -8,6 +8,8 @@ import helpers as H
 import _common as C
 import findings as F
 import reportgen
+import assets as A
+import changes as CH
 
 
 class ReportBase(unittest.TestCase):
@@ -173,6 +175,53 @@ class TestBuild(ReportBase):
         rc, _, err = self.build()
         self.assertEqual(rc, 1)
         self.assertIn("integrity", err)
+
+    def _discover(self, target, cls="scan", tool="nmap"):
+        rc, out, err = H.authorize(self.name, self.tmp, "10.10.1.1", cls,
+                                   tool=tool)
+        self.assertEqual(rc, 0, err)
+        did = out.strip().splitlines()[-1]
+        rc, _, err = H.run(A.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--discover", "--target",
+                                    target, "--decision", did])
+        self.assertEqual(rc, 0, err)
+
+    def test_scope_drift_sections_present_and_ordered(self):
+        self.make_reported_finding()
+        self._discover("10.10.1.1")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("## Scope drift", doc)
+        self.assertIn("## Target changes and cleanup", doc)
+        self.assertIn("A-001", doc)
+        order = ["## What was NOT tested", "## Scope drift",
+                 "## Target changes and cleanup", "## Remediation roadmap"]
+        pos = [doc.index(s) for s in order]
+        self.assertEqual(pos, sorted(pos))
+
+    def test_unadjudicated_drift_refuses_report(self):
+        self.make_reported_finding()
+        self._discover("172.16.0.1")
+        rc, _, err = self.build()
+        self.assertEqual(rc, 5)
+        self.assertIn("scope-drift", err)
+
+    def test_open_change_refuses_report(self):
+        self.make_reported_finding()
+        rc, out, err = H.authorize(self.name, self.tmp, "10.10.1.1",
+                                   "exploit")
+        self.assertEqual(rc, 0, err)
+        did = out.strip().splitlines()[-1]
+        rc, _, err = H.run(CH.main, ["--engagement", self.name,
+                                     "--repo-root", str(self.tmp),
+                                     "--record", "--target", "10.10.1.1",
+                                     "--kind", "file", "--decision", did,
+                                     "--revert-plan", "rm x"])
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 5)
+        self.assertIn("open tester-introduced", err)
 
 
 if __name__ == "__main__":

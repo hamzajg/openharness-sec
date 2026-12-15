@@ -129,6 +129,52 @@ def not_tested_section(roe: dict, mode: str) -> str:
     return "\n".join(lines)
 
 
+def drift_section(eng_dir: Path) -> str:
+    """Scope-drift section (§7.5): the discovered-asset register, derived
+    from disk — never hand-written."""
+    try:
+        assets = C.load_assets(eng_dir)
+    except C.YamlSubsetError:
+        assets = []
+    if not assets:
+        return "_(no discovered assets recorded)_"
+    lines = ["| Asset | Target | Classification | Adjudication |",
+             "|---|---|---|---|"]
+    for a in assets:
+        lines.append(f"| `{a.get('id')}` | `{a.get('target')}` | "
+                     f"{a.get('classification')} | "
+                     f"{a.get('adjudication') or 'pending'} |")
+    return "\n".join(lines)
+
+
+def changes_section(eng_dir: Path) -> str:
+    """Target changes and cleanup section (§7.5): the change register
+    with revert plan + state, derived from disk."""
+    try:
+        changes = C.load_changes(eng_dir)
+    except C.YamlSubsetError:
+        changes = []
+    if not changes:
+        return "_(no tester-introduced changes recorded)_"
+    lines = ["| Change | Target | Kind | State | Revert plan |",
+             "|---|---|---|---|---|"]
+    for c in changes:
+        plan = c.get("revert_plan") or (
+            "non-revertable (attested)" if c.get("non_revertable")
+            else "(none)")
+        lines.append(f"| `{c.get('id')}` | `{c.get('target')}` | "
+                     f"{c.get('kind')} | {c.get('state')} | {plan} |")
+    residual = [c for c in changes if str(c.get("state")) == "attested"]
+    if residual:
+        lines += ["", "**Residual / known-risk (non-revertable, "
+                  "attested):**"]
+        for c in residual:
+            lines.append(f"- `{c.get('id')}` {c.get('kind')} on "
+                         f"`{c.get('target')}` — attested by "
+                         f"`{c.get('attested_by') or '?'}`")
+    return "\n".join(lines)
+
+
 def appendix(eng_dir: Path, decisions_digest: str) -> str:
     lines = ["## Appendix", "",
              f"- decisions.log sha256: `{decisions_digest}`",
@@ -170,6 +216,8 @@ def render_mode(mode: str, ctx: dict) -> str:
     nt = ctx["not_tested"]
     road = ctx["roadmap"]
     app = ctx["appendix"]
+    drift = ctx["drift"]
+    chg = ctx["changes"]
     narrative = ctx.get("narrative", "")
     if mode == "assessment":
         return f"""# Security Assessment Report
@@ -195,6 +243,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## What was NOT tested
 
 {nt}
+
+## Scope drift
+
+{drift}
+
+## Target changes and cleanup
+
+{chg}
 
 ## Remediation roadmap
 
@@ -233,6 +289,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {nt}
 
+## Scope drift
+
+{drift}
+
+## Target changes and cleanup
+
+{chg}
+
 {app}
 """
     if mode == "blueteam":
@@ -266,6 +330,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {nt}
 
+## Scope drift
+
+{drift}
+
+## Target changes and cleanup
+
+{chg}
+
 {app}
 """
     if mode == "bounty":
@@ -276,6 +348,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## What was NOT tested
 
 {nt}
+
+## Scope drift
+
+{drift}
+
+## Target changes and cleanup
+
+{chg}
 """
     if mode == "ctf":
         return f"""# CTF Report
@@ -293,6 +373,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Findings
 
 {f if f else "_(no reported findings)_"}
+
+## Scope drift
+
+{drift}
+
+## Target changes and cleanup
+
+{chg}
 
 {app}
 """
@@ -333,6 +421,25 @@ def main(argv=None) -> int:
         return 1
     decisions_digest = C.sha256_file(C.log_path(eng_dir)) \
         if C.log_path(eng_dir).exists() else C.sha256_text("")
+
+    # scope-drift / cleanup preflight (§7.5): a report is the record that
+    # nothing outside authorization was touched and left changed, so
+    # reportgen refuses while any discovered asset is unadjudicated drift
+    # or any tester-introduced change is still open.
+    try:
+        drift_open = C.drift_open(eng_dir)
+        open_changes = C.open_changes(eng_dir)
+    except C.YamlSubsetError as e:
+        eprint(f"ledger unreadable (fail closed): {e}")
+        return 1
+    if drift_open:
+        eprint("report refused — unadjudicated scope-drift asset(s): "
+               + ", ".join(str(a.get("id")) for a in drift_open))
+        return 5
+    if open_changes:
+        eprint("report refused — open tester-introduced change(s): "
+               + ", ".join(str(c.get("id")) for c in open_changes))
+        return 5
 
     scope_obj = C.read_json(eng_dir / "scope.json") \
         if (eng_dir / "scope.json").exists() else {}
@@ -393,6 +500,8 @@ def main(argv=None) -> int:
         "not_tested": not_tested_section(roe, mode),
         "roadmap": roadmap,
         "appendix": appendix(eng_dir, decisions_digest),
+        "drift": drift_section(eng_dir),
+        "changes": changes_section(eng_dir),
         "narrative": narrative,
     }
     doc = render_mode(mode, ctx)

@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "1.8.0"
+SPEC_VERSION = "1.9.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -122,6 +122,17 @@ def parse_iso(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def parse_duration(text) -> int | None:
+    """Parse a duration like '2h' or '90m' into seconds; else None."""
+    if text is None:
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*([hm])\s*", str(text))
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n * 3600 if m.group(2) == "h" else n * 60
 
 
 # ---------------------------------------------------------------- yaml subset
@@ -478,6 +489,74 @@ def find_decision(eng_dir: Path, decision_id: str) -> dict | None:
     return None
 
 
+# ------------------------------------------------- generic chained manifest
+# Parameterized mirrors of append_log/verify_log used by the discovered
+# asset register (§6.9) and the change register (§6.10).
+
+def read_chained(path: Path) -> list[dict]:
+    """Return list of {raw, record} for each JSONL line. Missing -> []."""
+    p = Path(path)
+    if not p.exists():
+        return []
+    entries = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            entries.append({"raw": line, "record": {"_unparseable": True}})
+            continue
+        entries.append({"raw": line, "record": rec})
+    return entries
+
+
+def verify_chained(path: Path) -> tuple[bool, str]:
+    """Verify a generic hash chain. Returns (ok, detail)."""
+    entries = read_chained(path)
+    prev = None
+    for i, e in enumerate(entries):
+        rec = e["record"]
+        if rec.get("_unparseable"):
+            return False, f"entry {i}: unparseable line (tampered?)"
+        if rec.get("prev") != prev:
+            return False, f"entry {i} ({rec.get('id')}): prev mismatch"
+        expect = record_self_hash(rec)
+        if rec.get("self") != expect:
+            return False, f"entry {i} ({rec.get('id')}): self hash mismatch"
+        prev = chain_entry_hash(e["raw"])
+    return True, "ok"
+
+
+def append_chained(path: Path, record: dict) -> dict:
+    """Append a hash-chained JSONL record; fills prev/self (no id)."""
+    p = Path(path)
+    entries = read_chained(p)
+    prev = chain_entry_hash(entries[-1]["raw"]) if entries else None
+    record = dict(record)
+    record["prev"] = prev
+    record["self"] = record_self_hash(record)
+    append_text(p, canonical_json(record) + "\n")
+    return record
+
+
+def latest_per_id(records: list[dict]) -> list[dict]:
+    """Collapse an append-only register to the latest line per id.
+
+    Adjudication/revert/attest/withdraw append a new full line for the
+    same id; the logical current state is the last line seen. Order
+    follows first appearance so stable ids stay stable.
+    """
+    by_id: dict[str, dict] = {}
+    order: list[str] = []
+    for r in records:
+        rid = str(r.get("id"))
+        if rid not in by_id:
+            order.append(rid)
+        by_id[rid] = r
+    return [by_id[i] for i in order]
+
+
 # ---------------------------------------------------------------- scope matching
 
 def is_ip_literal(target: str) -> bool:
@@ -595,10 +674,11 @@ GATE_KNOWN_KEYS = {"id", "requires_human", "applies_to", "per_target"}
 MODE_KNOWN_KEYS = {
     "mode", "phases", "phase_classes", "objectives_required",
     "report_profile", "additional_roe", "library_defaults", "classes",
+    "timebox",
 }
 LOOP_KNOWN_KEYS = {
     "mode", "phases", "current_phase", "phase_classes", "entry_criteria",
-    "exit_gates", "objectives",
+    "exit_criteria", "exit_gates", "timebox", "objectives",
 }
 NOISE_LIMITS = {"low": 20, "medium": 60, "high": 200}
 
@@ -771,6 +851,24 @@ def load_mode_pack(mode: str) -> dict:
                 norm.append(c)
             phase_classes[ph] = norm
     pack["_phase_classes"] = phase_classes
+    tb_raw = pack.get("timebox")
+    phase_timebox = {}
+    if tb_raw is not None:
+        if not isinstance(tb_raw, dict):
+            raise YamlSubsetError(f"mode pack {mode}: timebox must be a map")
+        for ph, dur in tb_raw.items():
+            ph = str(ph)
+            if ph not in phases:
+                raise YamlSubsetError(
+                    f"mode pack {mode}: timebox key {ph!r} is not a "
+                    "declared phase")
+            secs = parse_duration(dur)
+            if secs is None:
+                raise YamlSubsetError(
+                    f"mode pack {mode}: timebox[{ph}] is not a duration "
+                    "(<n>h/<n>m)")
+            phase_timebox[ph] = secs
+    pack["_timebox"] = phase_timebox
     pack["_objectives_required"] = bool(pack.get("objectives_required", False))
     return pack
 
@@ -1116,6 +1214,32 @@ def load_loop(eng_dir: Path) -> dict | None:
             entry_criteria[str(k)] = [str(x) for x in v]
         else:
             entry_criteria[str(k)] = [str(v)]
+    xc_raw = parsed.get("exit_criteria") or {}
+    if not isinstance(xc_raw, dict):
+        raise YamlSubsetError("LOOP.md: exit_criteria must be a map")
+    exit_criteria = {}
+    for k, v in xc_raw.items():
+        if v is None:
+            exit_criteria[str(k)] = []
+        elif isinstance(v, list):
+            exit_criteria[str(k)] = [str(x) for x in v]
+        else:
+            exit_criteria[str(k)] = [str(v)]
+    timebox = {}
+    tb_raw = parsed.get("timebox")
+    if tb_raw is not None:
+        if not isinstance(tb_raw, dict):
+            raise YamlSubsetError("LOOP.md: timebox must be a map")
+        for k, v in tb_raw.items():
+            k = str(k)
+            if k not in phases:
+                raise YamlSubsetError(
+                    f"LOOP.md: timebox key {k!r} is not a declared phase")
+            secs = parse_duration(v)
+            if secs is None:
+                raise YamlSubsetError(
+                    f"LOOP.md: timebox[{k}] is not a duration (<n>h/<n>m)")
+            timebox[k] = secs
     exit_gates = []
     for g in (parsed.get("exit_gates") or []):
         if not isinstance(g, dict):
@@ -1142,6 +1266,8 @@ def load_loop(eng_dir: Path) -> dict | None:
         "current_phase": current_phase,
         "phase_classes": phase_classes,
         "entry_criteria": entry_criteria,
+        "exit_criteria": exit_criteria,
+        "timebox": timebox,
         "exit_gates": exit_gates,
         "objectives": objectives,
     }
@@ -1165,19 +1291,34 @@ def load_loop_state(eng_dir: Path) -> dict | None:
     return state
 
 
-def write_loop_state(eng_dir: Path, current_phase: str,
-                     objectives: dict) -> dict:
-    """Rewrite the hash-chained loop state (only loop writers call this)."""
+def write_loop_state(eng_dir: Path, current_phase: str, objectives: dict,
+                     phase_changed: bool = False) -> dict:
+    """Rewrite the hash-chained loop state (only loop writers call this).
+
+    `armed_at` is stamped once (on the first write) and preserved after;
+    `phase_entered_at` is re-stamped only when `phase_changed` is True, so
+    an objective write does not reset the phase dwell (§2.8).
+    """
     eng_dir = Path(eng_dir)
     prev = None
     existing = load_loop_state(eng_dir)
+    now = iso_now()
+    armed_at = now
+    phase_entered_at = now
     if existing:
         prev = existing.get("self")
+        armed_at = existing.get("armed_at") or now
+        if phase_changed:
+            phase_entered_at = now
+        else:
+            phase_entered_at = existing.get("phase_entered_at") or now
     record = {
         "engagement": eng_dir.name,
         "current_phase": str(current_phase),
+        "phase_entered_at": phase_entered_at,
+        "armed_at": armed_at,
         "objectives": objectives or {},
-        "updated_at": iso_now(),
+        "updated_at": now,
         "prev": prev,
     }
     record["self"] = record_self_hash(record)
@@ -1250,6 +1391,26 @@ def _loop_objective_status(eng_dir: Path, loop: dict,
     return default
 
 
+VALIDATION_TIERS = ("suspected", "reproduced", "proven")
+_TIER_ORDER = {t: i for i, t in enumerate(VALIDATION_TIERS)}
+
+
+def finding_validation_tier(eng_dir: Path, fid: str) -> str | None:
+    """Read a finding's meta.yaml validation_tier; missing/bad -> None."""
+    meta_path = Path(eng_dir) / "findings" / fid / "meta.yaml"
+    if not meta_path.exists():
+        return None
+    try:
+        meta = parse_yaml_subset(meta_path.read_text(encoding="utf-8")) or {}
+    except YamlSubsetError:
+        return None
+    tier = meta.get("validation_tier")
+    if tier is None:
+        return None
+    tier = str(tier)
+    return tier if tier in _TIER_ORDER else None
+
+
 def eval_predicate(eng_dir: Path, loop: dict, pred: str,
                    standard_counts: dict | None = None) -> tuple[bool, str]:
     """Evaluate an entry-criterion predicate. Unknown -> (False, reason)."""
@@ -1285,6 +1446,53 @@ def eval_predicate(eng_dir: Path, loop: dict, pred: str,
         got = entry.get("pct", 0)
         return (total > 0 and got >= pct), \
             f"coverage {std} {got}% (need {pct}%, total {total})"
+    m = re.match(r"^findings:min-tier=([\w-]+)$", pred)
+    if m:
+        tier = m.group(1)
+        if tier not in _TIER_ORDER:
+            return False, f"unknown validation tier {tier!r}"
+        need = _TIER_ORDER[tier]
+        meets = []
+        for fid in verified_finding_ids(eng_dir):
+            t = finding_validation_tier(eng_dir, fid)
+            if t is not None and _TIER_ORDER[t] >= need:
+                meets.append(fid)
+        return len(meets) >= 1, \
+            f"{len(meets)} finding(s) at >= {tier} (need >=1)"
+    m = re.match(r"^min-proven:(\d+)$", pred)
+    if m:
+        need = int(m.group(1))
+        have = sum(1 for fid in verified_finding_ids(eng_dir)
+                   if finding_validation_tier(eng_dir, fid) == "proven")
+        return have >= need, f"{have} proven-tier finding(s) (need {need})"
+    if pred == "objectives:all-resolved":
+        unresolved = []
+        for o in (loop.get("objectives") or []):
+            oid = str(o.get("id"))
+            status = _loop_objective_status(eng_dir, loop, oid)
+            if status not in ("achieved", "failed", "abandoned"):
+                unresolved.append(f"{oid}={status}")
+        if not unresolved:
+            return True, "all objectives resolved"
+        return False, "unresolved objectives: " + ", ".join(unresolved)
+    if pred == "changes:none-unreverted":
+        try:
+            opens = open_changes(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"change register unreadable: {e}"
+        if not opens:
+            return True, "no open changes"
+        return False, "open change(s): " + ", ".join(
+            str(c.get("id")) for c in opens)
+    if pred == "assets:resolved":
+        try:
+            drift = drift_open(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"asset register unreadable: {e}"
+        if not drift:
+            return True, "no unadjudicated drift"
+        return False, "unadjudicated drift asset(s): " + ", ".join(
+            str(a.get("id")) for a in drift)
     return False, f"unknown predicate {pred!r}"
 
 
@@ -1351,3 +1559,219 @@ def exit_gate_approved(eng_dir: Path, gate: dict) -> bool:
         if approver and approver in principals:
             return True
     return False
+
+
+# --------------------------------------------------------------- time-box §2.8
+
+def timebox_extension_path(eng_dir: Path, phase: str) -> Path:
+    return Path(eng_dir) / ".auth" / "timebox" / f"{phase}.extended"
+
+
+def timebox_extension(eng_dir: Path, phase: str) -> int:
+    """Additional dwell seconds granted by a principal-written extension.
+
+    Only honored when the file parses, names an authorized principal as
+    `approver`, and carries an `allowance` the duration grammar accepts.
+    """
+    p = timebox_extension_path(eng_dir, phase)
+    if not p.exists():
+        return 0
+    try:
+        data = parse_yaml_subset(p.read_text(encoding="utf-8")) or {}
+    except YamlSubsetError:
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    approver = str(data.get("approver", "")).strip()
+    if not approver or approver not in authorized_principals(Path(eng_dir)):
+        return 0
+    secs = parse_duration(data.get("allowance"))
+    return secs if secs else 0
+
+
+def phase_over_budget(eng_dir: Path, loop: dict,
+                      now: datetime | None = None) -> tuple[bool, str]:
+    """(over, detail) for the current phase's dwell budget (§2.8).
+
+    Only meaningful when `loop['timebox']` declares the effective phase;
+    an unarmed loop or a phase without a budget is never over budget.
+    """
+    eng_dir = Path(eng_dir)
+    phase = effective_phase(eng_dir, loop)
+    budgets = loop.get("timebox") or {}
+    if phase not in budgets:
+        return False, f"no time-box for phase {phase!r}"
+    state = load_loop_state(eng_dir)
+    if not state or not state.get("phase_entered_at"):
+        return False, "loop not armed"
+    try:
+        entered = parse_iso(str(state["phase_entered_at"]))
+    except Exception:
+        return False, "phase_entered_at unparseable"
+    if now is None:
+        now = utcnow()
+    elif isinstance(now, str):
+        now = parse_iso(now)
+    elapsed = (now - entered).total_seconds()
+    budget = int(budgets[phase]) + timebox_extension(eng_dir, phase)
+    if elapsed > budget:
+        return True, (f"phase {phase}: elapsed {int(elapsed)}s > "
+                      f"budget {budget}s")
+    return False, f"phase {phase}: {int(elapsed)}s/{budget}s"
+
+
+# ------------------------------------------------- discovered-asset register §6.9
+
+def assets_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "assets" / "ASSETS.manifest"
+
+
+def load_assets(eng_dir: Path) -> list[dict]:
+    """Read the discovered-asset register. Missing -> []; tamper raises."""
+    p = assets_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"ASSETS.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def next_asset_id(eng_dir: Path) -> str:
+    mx = 0
+    for r in load_assets(eng_dir):
+        rid = str(r.get("id", ""))
+        if rid.startswith("A-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"A-{mx + 1:03d}"
+
+
+def _scope_obj(eng_dir: Path) -> dict | None:
+    try:
+        scope = read_json(Path(eng_dir) / "scope.json")
+    except Exception:
+        return None
+    return scope if isinstance(scope, dict) else None
+
+
+def classify_asset(eng_dir: Path, target: str) -> str:
+    """Derive an asset's classification against scope.json (no DNS).
+
+    Returns 'in-scope' | 'out-of-scope' | 'unknown' using the same
+    allow/deny shadowing + wildcard-depth rules as §3.4, matching the
+    literal target. Unknown when scope.json is missing/unreadable or the
+    target is empty/unevaluable.
+    """
+    import ipaddress
+    t = str(target or "").strip()
+    if not t:
+        return "unknown"
+    scope = _scope_obj(eng_dir)
+    if scope is None:
+        return "unknown"
+    allow = scope.get("allow") or []
+    deny = scope.get("deny") or []
+    if isinstance(allow, str):
+        allow = [allow]
+    if isinstance(deny, str):
+        deny = [deny]
+
+    def as_ip_rule(entry):
+        e = str(entry).strip()
+        cand = host_of_target(e) if "://" in e else e
+        try:
+            return ipaddress.ip_network(cand, strict=False)
+        except ValueError:
+            return None
+
+    kind = classify_target(t)
+    host = host_of_target(t)
+    ip_literal_host = kind not in ("ip", "cidr") and is_ip_literal(host)
+    if kind in ("ip", "cidr") or ip_literal_host:
+        net_src = host if ip_literal_host else t
+        try:
+            net = ipaddress.ip_network(net_src, strict=False)
+        except ValueError:
+            return "unknown"
+        best_allow = -1
+        for rule in allow:
+            rnet = as_ip_rule(rule)
+            if rnet and rnet.version == net.version and net.subnet_of(rnet):
+                best_allow = max(best_allow, rnet.prefixlen)
+        if best_allow < 0:
+            return "out-of-scope"
+        for rule in deny:
+            dnet = as_ip_rule(rule)
+            if dnet and dnet.version == net.version \
+                    and dnet.prefixlen >= best_allow and net.overlaps(dnet):
+                return "out-of-scope"
+        return "in-scope"
+
+    def best_name_match(entries):
+        best = None
+        for e in entries:
+            e = str(e)
+            ehost = host_of_target(e) if "://" in e else e
+            if is_ip_literal(ehost):
+                continue
+            if name_entry_matches(ehost, host):
+                spec = specificity(e)
+                if best is None or spec > best[0]:
+                    best = (spec, e)
+        return best
+
+    best_a = best_name_match(allow)
+    if best_a is None:
+        return "out-of-scope"
+    best_d = best_name_match(deny)
+    if best_d is not None and best_d[0] >= best_a[0]:
+        return "out-of-scope"
+    return "in-scope"
+
+
+def drift_open(eng_dir: Path) -> list[dict]:
+    """Discovered assets held out-of-scope/unknown and still pending."""
+    out = []
+    for a in load_assets(eng_dir):
+        if a.get("classification") in ("out-of-scope", "unknown") \
+                and str(a.get("adjudication") or "pending") == "pending":
+            out.append(a)
+    return out
+
+
+# -------------------------------------------- tester-introduced change register §6.10
+
+def changes_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "changes" / "CHANGES.manifest"
+
+
+def load_changes(eng_dir: Path) -> list[dict]:
+    """Read the change register. Missing -> []; tamper raises."""
+    p = changes_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"CHANGES.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def next_change_id(eng_dir: Path) -> str:
+    mx = 0
+    for r in load_changes(eng_dir):
+        rid = str(r.get("id", ""))
+        if rid.startswith("C-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"C-{mx + 1:03d}"
+
+
+def open_changes(eng_dir: Path) -> list[dict]:
+    """Changes still in the 'open' state; [] when no manifest exists."""
+    return [c for c in load_changes(eng_dir)
+            if str(c.get("state")) == "open"]

@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.8.0
+**Version:** 1.9.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -52,6 +52,7 @@ Corollaries, each expanded in later sections:
 │   │   ├── scope-enforcement.md    # §4
 │   │   ├── roe-contract.md         # §5
 │   │   ├── finding-contract.md     # §6
+│   │   ├── asset-change-contract.md # §6.9/§6.10 (register + cleanup)
 │   │   ├── report-profiles.md      # §7
 │   │   ├── technique-library.md    # §8
 │   │   └── blueprints.md           # §8.4
@@ -68,6 +69,8 @@ Corollaries, each expanded in later sections:
 │   ├── blueprint.py                # §8.4
 │   ├── scenarios.py                # SCENARIOS.md checklist (§2.1)
 │   ├── loop.py                     # §2.7 — objectives, coverage, attack path
+│   ├── assets.py                   # §6.9 — asset register + scope drift
+│   ├── changes.py                  # §6.10 — change register + cleanup
 │   └── oracle.py                   # §9
 ├── templates/
 │   ├── engagement/                 # AUTH.md, GATES.md templates per mode
@@ -96,19 +99,24 @@ Pentest working artifacts live in the target repo (e.g.
         ├── AUTH.md                 # authorization document
         ├── GATES.md                # gates + ROE section
         ├── LOOP.md                 # loop definition: phases, criteria,
-        │                           #   objectives (§2.1)
+        │                           #   exit_criteria, timebox, objectives (§2.1)
         ├── SCENARIOS.md            # test-case checklist (class/phase/standard)
         ├── scope.json              # parsed scope
         ├── validated.json          # hash-chained validation record
         ├── .auth/
         │   ├── decisions.log       # append-only, hash-chained
         │   ├── state.json          # hash-chained loop state: current_phase,
+        │   │                       #   phase_entered_at, armed_at,
         │   │                       #   objective statuses (§2.2/§2.5)
         │   ├── halted              # kill-switch flag (present = halted)
         │   └── signatures/
         ├── findings/F-NNN-<type>-<slug>/
+        ├── assets/                 # discovered-asset register (§6.9)
+        │   └── ASSETS.manifest     #   hash-chained, one line per asset
+        ├── changes/                # tester-introduced-change register (§6.10)
+        │   └── CHANGES.manifest     #   hash-chained, one line per change
         ├── loot/                   # captured material: manifest + handling
-        │   └── LOOT.manifest        #   decision (§6.9)
+        │   └── LOOT.manifest        #   decision (§6.8)
         ├── report/                 # compiled output + manifest.yaml
         └── blue/                   # (blueteam) telemetry inputs
 ```
@@ -138,12 +146,15 @@ SCAFFOLD → AUTHORIZE → PLAN → [RECON → ENUM → EXPLOIT → POSTEX] ┐
   (§2.5) before any target-touching action.
 - **RECON/ENUM/EXPLOIT/POSTEX** — execution phases; each phase entry,
   each phase transition, and each tool run passes the choke point.
-- **RETEST** — re-verify findings after remediation (§6.8); reachable
+- **RETEST** — re-verify findings after remediation (§6.7); reachable
   only from a reported engagement.
 - **REPORT** — compile from `reported`-state findings (§7); the only
   phase the oracle permits while halted (§9).
-- **CLOSE** — technique deposit (§8), loot destruction attestation
-  (§6.9), redaction audit, engagement archive.
+- **CLOSE** — the terminal phase: technique deposit (§8), loot
+  destruction attestation (§6.8), redaction audit, change-cleanup
+  attestation (§6.10), engagement archive. Reached only from REPORT;
+  its `entry_criteria` refuse it while any tester-introduced change is
+  unreverted.
 
 ### 2.1 The loop definition (`LOOP.md`)
 
@@ -155,7 +166,7 @@ validated.json, §3.2). Unknown keys are rejected (typo = refusal).
 ```yaml
 ## LOOP
 mode: assessment
-phases: [plan, recon, enum, exploit, postex, retest, report]
+phases: [plan, recon, enum, exploit, postex, retest, report, close]
 current_phase: plan
 phase_classes:            # action classes legal in each phase
   plan:    [passive]
@@ -165,14 +176,24 @@ phase_classes:            # action classes legal in each phase
   postex:  [postex, exfil-report]
   retest:  [passive, scan, enum]
   report:  []
+  close:   []
 entry_criteria:           # keyed by phase; must hold before ENTERING it
   recon:  [scenarios:passive-present]
   exploit: [min-findings:1]
+  close:  [changes:none-unreverted, assets:resolved]
+exit_criteria:            # keyed by phase; must hold before LEAVING it (§2.3)
+  recon:  [scenarios:recon-class-present]
+  exploit: [findings:min-tier=reproduced]
 exit_gates:               # optional human gates on leaving a phase
   - id: G-POSTEX
     requires_human: principal
     applies_to: phase:postex
     per_target: false
+timebox:                  # optional per-phase dwell budget (§2.8)
+  recon: 2h
+  enum: 4h
+  exploit: 8h
+  report: 4h
 objectives:               # §2.5; redteam/bounty require >= 1
   - id: O-1
     statement: "Reach the billing database from the external perimeter"
@@ -184,6 +205,23 @@ objectives:               # §2.5; redteam/bounty require >= 1
 objectives-driven (redteam, bounty) whose `## LOOP` declares no
 objectives fail at scaffold time.
 
+Three blocks are 1.9.0 additions, each optional and additive — an
+engagement whose `## LOOP` omits them keeps its prior semantics:
+
+- `exit_criteria` (keyed by phase) are machine-checkable predicates that
+  must hold before *leaving* a phase — the exit-side counterpart to
+  `entry_criteria` (§2.3). A phase whose `exit_criteria` are unmet cannot
+  be transitioned out of (exit 7), so "done" is a machine fact, not a
+  claim.
+- `timebox` sets a per-phase **dwell budget** (§2.8): the maximum
+  wall-clock time that may be spent in a phase before further
+  target-touching action in it is refused. It forces the engagement
+  toward `report` rather than letting a phase sprawl.
+- `close` is the terminal phase (§2). When declared, it is reachable
+  only from `report` and machine-guarded by its `entry_criteria` — the
+  engagement cannot close while any tester-introduced change is
+  unreverted (§6.10) or any discovered asset is unadjudicated (§6.9).
+
 ### 2.2 Phase transitions
 
 `scope.py --action=phase --to <phase>` is the **only** way
@@ -191,14 +229,21 @@ objectives fail at scaffold time.
 
 - verifies the transition is legal along the mode's phase order (no
   skipping; `retest` is reachable only from `report`, and returns to
-  `report`; `report` is always reachable);
+  `report`; `close`, when declared, is reachable only from `report`;
+  `report` is always reachable);
+- verifies the phase being **left** satisfies its `exit_criteria`
+  (§2.3) — the machine exit gate;
 - verifies the **target** phase's `entry_criteria` hold (§2.3);
 - verifies any `exit_gates` for the phase being exited have an approval
   file (mechanics identical to §5.4);
+- refuses to *leave* a phase whose `timebox` budget is exceeded except
+  toward `report` (§2.8);
 - appends a `phase` decision (`phase`,`from`,`to`) to decisions.log and
-  rewrites the hash-chained loop state `.auth/state.json` (`prev`/`self`);
+  rewrites the hash-chained loop state `.auth/state.json` (`prev`/`self`)
+  — stamping `phase_entered_at` (and `armed_at` on the first transition);
 - fails closed — exit 7 — on an unknown phase, an illegal transition,
-  unmet entry criteria, or a missing exit gate.
+  unmet entry criteria, unmet exit criteria, a missing exit gate, or a
+  time-box overrun headed away from `report`.
 
 `authorize` is phase-aware **once the loop is armed**. The loop arms on
 the first successful `--action=phase` (which writes `.auth/state.json`);
@@ -208,19 +253,43 @@ the requested `--action-class` must be listed for `current_phase` in
 `phase_classes`; otherwise the call is refused (exit 5) citing the
 phase. `destructive` remains gated regardless of phase (§5.4).
 
+Once armed, `authorize` also enforces the phase **dwell** (§2.8): a
+target-touching action in a phase whose `timebox` budget is exhausted is
+refused (exit 7) until the principal extends the budget or the
+engagement transitions to `report`.
+
 ### 2.3 Entry/exit criteria
 
-Entry criteria are machine-checkable predicates over engagement state:
+Entry criteria are machine-checkable predicates evaluated before
+`scope.py --action=phase` **enters** a phase:
 
 ```
 scenarios:<class>-present     # >= 1 scenarios item of that class
 min-findings:<n>              # >= n verified findings
 objective:O-N=<status>        # a named objective reached a status
-coverage:<standard>>=<pct>    # coverage ledger >= pct for a standard
+coverage:<standard>=<pct>     # coverage ledger >= pct for a standard
 ```
 
-Unknown predicates fail closed. Exit gates reuse the human-gate
-mechanics of §5.4 (a named principal writes `.auth/gates/<id>.approved`).
+Exit criteria are the same predicate grammar, evaluated before the
+transition **leaves** a phase — the machine "done" check:
+
+```
+scenarios:<class>-present     # >= 1 scenarios item of that class (in this phase)
+findings:min-tier=<tier>      # >= 1 findings at >= that validation tier (§6.4)
+min-proven:<n>                # >= n `proven`-tier findings
+objectives:all-resolved       # every objective is achieved|failed|abandoned
+changes:none-unreverted       # every tester-introduced change reverted|attested (§6.10)
+assets:resolved               # every discovered asset classified/adjudicated (§6.9)
+```
+
+Unknown predicates fail closed — in either list. `changes:` and
+`assets:` predicates are the machine enforcement behind the CLOSE
+guards (§2.1): a `close` phase whose `entry_criteria` include them
+cannot be entered while any tester-introduced change is unreverted or
+any discovered asset is unadjudicated (§6.9/§6.10). Exit gates reuse the
+human-gate mechanics of §5.4 (a named principal writes
+`.auth/gates/<id>.approved`); a satisfied exit criterion and an approved
+exit gate are both required where both are declared.
 
 ### 2.4 Coverage model
 
@@ -268,7 +337,10 @@ scaffold.py --name <name> --mode <mode> [--repo-root <path>]
 
 - Creates `<repo_root>/pentest/<name>/` (default repo_root = toolkit
   checkout) with AUTH.md, GATES.md, ROE section, SCENARIOS.md,
-  **LOOP.md**, and `.auth/` skeleton from `templates/engagement/<mode>/`.
+  **LOOP.md**, `.auth/` skeleton, and empty `assets/` and `changes/`
+  register directories (§6.9/§6.10; a register manifest is written by
+  the first `assets.py`/`changes.py` record), from
+  `templates/engagement/<mode>/`.
 - On first use of a `--repo-root`, seeds workspace artifacts:
   `pentest/INFRA.md` (infra/topology spec) and `techniques/` +
   `LIBRARY.manifest` (per-repo library).
@@ -288,6 +360,41 @@ loop.py --engagement <name> [--repo-root <repo>]
 `loop.py` owns objectives and the derived coverage / attack-path views.
 It never authorizes — phase transitions go through `scope.py` (§2.2).
 Exit codes: 0 ok; 2 bad input; 5 objective or coverage violation.
+
+### 2.8 Engagement time-boxing
+
+`timebox` in `LOOP.md` (§2.1) — seeded from the mode pack's `timebox`
+block (§10) — assigns a per-phase **dwell budget** (e.g. `recon: 2h`).
+When the loop arms (§2.2), `.auth/state.json` records `armed_at` and,
+on every transition, `phase_entered_at` for the phase entered. Dwell is
+computed from `phase_entered_at`, so it is a property of the on-disk
+hash-chained state, not of the agent's sense of time.
+
+- The budget is a **ceiling**, not a target: an engagement may leave a
+  phase early (subject to its exit criteria, §2.3) and never has to
+  spend the full budget.
+- Once the current phase's elapsed dwell exceeds its budget, `scope.py
+  --action=phase` refuses to *leave* the phase except toward `report`
+  (exit 7) — the loop draws the engagement down rather than letting a
+  phase sprawl. `authorize` for a target-touching class in an
+  over-budget phase is likewise refused (exit 7).
+- `report` is exempt: its budget never blocks leaving toward `close`,
+  and it is always a legal target of a time-box drawdown — an operator
+  can always stop touching targets and compile.
+- **Extension** is a human act, like a gate (§5.4): the principal may
+  write `.auth/timebox/<phase>.extended` (named human, timestamp,
+  additional allowance, hash of the request). `scope.py` honors it and
+  logs an audit event; the agent cannot create or lengthen its own
+  budget on disk. An extension with no named human is refused.
+- When `timebox` is absent (legacy engagements), no dwell enforcement
+  applies — the per-run wall-clock budget of `runtool.py` (§4.7) is
+  unchanged and independent.
+
+Timebox over-run is a **notify** trigger, not a halt: on crossing a
+budget the agent announces the drawdown in chat, completes the
+transition to `report`, and proceeds — it does not need a `clear`
+(contrast the mandatory halts of §9.1). Three consecutive over-budget
+phases, however, indicate a misframed engagement and escalate via §9.1.
 
 ---
 
@@ -507,8 +614,22 @@ there is no second gate to bypass.
   has since changed to one where the class is illegal is refused
   (exit 7) rather than executed.
 - Exit code 7 is reserved for every loop violation: unknown phase,
-  illegal transition, unmet entry criteria, missing exit gate, or a
-  class illegal in the current phase at spawn time.
+  illegal transition, unmet entry criteria, unmet exit criteria, missing
+  exit gate, a class illegal in the current phase at spawn time, or a
+  target-touching action in a time-box–exhausted phase (§2.8).
+- **Scope-drift guard** (§6.9). Once the discovered-asset register
+  exists (§6.9), `authorize` is asset-aware: a target already recorded
+  as an `out-of-scope` discovered asset is refused (exit 6) — a
+  scope-drift hit — until the principal adjudicates the register entry
+  (widens scope and re-validates, or records an explicit `not-touched`
+  rejection). An `unknown` (unclassified) asset is refused the same way
+  until `assets.py` classifies it. This closes the gap where a target
+  reached transitively (redirect, DNS answer, discovered service) is
+  never reconciled against the declared allow-set.
+- **Timebox** (§2.8). When `current_phase`'s dwell budget is exhausted,
+  `authorize` refuses (exit 7) target-touching classes until the
+  principal writes a `.auth/timebox/<phase>.extended` allowance (§2.8)
+  or the loop draws down to `report`.
 - The loop is methodology enforcement layered **on top of** the safety
   spine — it can only refuse more, never permit more. A halt (§9)
   outranks the loop: while halted, no transition and no authorize
@@ -604,7 +725,7 @@ data_handling:
 |---|---|
 | `redact-and-store` | May be stored under `findings/<F>/evidence/` **only** after redaction (§6.6); the raw secret is never committed to a report or the library. |
 | `discard` | The material may be observed and referenced by hash, but the bytes must **not** be persisted: `findings.py --add-evidence` refuses a file matching the policy's pattern class, and the finding records the observation (hash + decision id) instead. |
-| `report-only` | The material may be persisted only for the duration of the engagement and must be listed in `loot/LOOT.manifest` (§6.9) for destruction at CLOSE; placing it anywhere else is contamination (§4.6). |
+| `report-only` | The material may be persisted only for the duration of the engagement and must be listed in `loot/LOOT.manifest` (§6.8) for destruction at CLOSE; placing it anywhere else is contamination (§4.6). |
 
 Enforcement points (both required):
 
@@ -785,6 +906,115 @@ ROE `data_handling` policy (§5.5). Loot is accumulated under
 - any loot placed outside `loot/` or missing from `LOOT.manifest` is
   contamination (§4.6).
 
+### 6.9 Discovered-asset register and scope drift
+
+`scope.py`/`AUTH.md` declare the *authorized* targets. Reconnaissance
+inevitably **discovers** more: additional hosts behind a load balancer,
+a service on an unlisted port, a hostname learned from a DNS answer or
+a redirect, a cloud endpoint referenced by the target. These are
+**discovered assets**, tracked separately from scope and from findings:
+
+```
+assets/
+└── ASSETS.manifest     # hash-chained (prev/self), one line per asset
+```
+
+Each line records: `id` (A-NNN), `first_seen` timestamp, the
+`discovery` decision id (the authorize decision whose run observed it),
+`how` (recon method), the observed `target`, the `resolution`, an
+`origin` (`declared | discovered`), and a `classification` of
+`in-scope | out-of-scope | unknown`.
+
+Rules:
+
+- **Registration is passive.** `assets.py --discover --target <t>
+  --decision <d-NNNN> [--how "..."]` records the observation and
+  classifies it by re-checking `scope.json` (allow/deny, wildcard
+  depth, resolution rules — §3.4). It never touches a target itself.
+  A discovery with no backing decision id is refused (it would be
+  contamination, §4.6).
+- **Classification is derived, never asserted.** `assets.py --classify`
+  recomputes each entry's class from the current `scope.json`: a target
+  inside the allow-set is `in-scope`; a target outside it — or a
+  hostname that resolves outside it, §3.4 — is `out-of-scope`; an entry
+  whose target cannot be evaluated (unresolvable, ambiguous) is
+  `unknown`. The tester cannot hand-mark an asset `in-scope`.
+- **Scope drift is a first-class event.** A discovered asset classified
+  `out-of-scope` is scope drift: it must be **adjudicated** before the
+  engagement can close (§2.3 `assets:resolved`). Adjudication is one of:
+  the principal widens `AUTH.md` scope and re-validates (§3.2) — after
+  which `--classify` re-derives it `in-scope`; or the tester records an
+  explicit rejection `assets.py --reject A-NNN --note "..."`. An
+  unadjudicated `out-of-scope`/`unknown` asset refuses the CLOSE
+  transition (§2.2) and is listed in the report's scope-drift section
+  (§7.5).
+- **The choke point consumes the register.** Once `ASSETS.manifest`
+  exists, `authorize` refuses (§4.8) any target that the register
+  holds as `out-of-scope` or `unknown` until it is adjudicated — a
+  target cannot be "discovered into scope." Absent the register, the
+  legacy §3.4 resolution check alone applies.
+- Drift entries are never deleted; adjudication appends a decision and
+  a new manifest line (append-only, hash-chained), so the drift history
+  survives.
+
+`assets.py --status` prints the register grouped by classification with
+open adjudications; `assets.py` never authorizes and never grants scope.
+
+### 6.10 Tester-introduced-change register and cleanup
+
+An engagement that only *reads* a target leaves nothing to undo. A
+professional engagement that changes a target — creates an account,
+uploads a payload, edits a config, plants persistence, modifies or
+deletes data — must track every such change against a revert plan, and
+must prove cleanup before it closes. This is the **change register**:
+
+```
+changes/
+└── CHANGES.manifest    # hash-chained (prev/self), one line per change
+```
+
+Each line records: `id` (C-NNN), `introduced` timestamp, the authorize
+`decision` id that sanctioned the modifying action, the `target`, a
+`kind` (`account | file | config | persistence | data | other`), a
+short `description`, a `revert_plan`, and a `state` of
+`open | reverted | attested | withdrawn`.
+
+Rules:
+
+- **Recording requires backing authorization.** `changes.py --record
+  --target <t> --kind <k> --decision <d-NNNN> --revert-plan "..."` is
+  refused unless the named decision is a real authorize decision of a
+  modifying class (`exploit`/`postex`) against that target — a change
+  cannot be recorded from thin air, and a change that happened without
+  such a decision is contamination (§4.6).
+- **Every change has a revert plan up front.** A record without a
+  `--revert-plan` is refused: an irreversible-intent change must be
+  declared as such (kind `persistence`/`data` with an explicit
+  `--non-revertable` flag), which forces adjudication at close instead
+  of silent persistence.
+- **Revert is authorized too.** `changes.py --revert C-NNN --decision
+  <d-NNNN>` marks a change `reverted` only when backed by an authorize
+  decision of a class legal in the current phase (§2.2) — cleanup is
+  itself target-touching and passes the choke point like anything else.
+- **Non-revertable changes require principal attestation.**
+  `changes.py --attest C-NNN --by "<name>" --reason "..."` moves a
+  `persistence`/`data` change to `attested`; the approver is validated
+  against the AUTH.md/GATES.md principal set (a self-attestation by the
+  agent is refused), and an attested change is surfaced in the report as
+  a residual/known-risk item (§7.5). `--withdraw` may retract a change
+  the tester determines did not in fact occur, with a reason.
+- **CLOSE refuses while any change is open.** The `close` phase's
+  `entry_criteria` include `changes:none-unreverted` (§2.3): a
+  `report → close` transition is refused (exit 7) until every change is
+  `reverted`, `attested`, or `withdrawn`. This is the machine cleanup
+  attestation — "we left the target as we found it" is a disk fact, not
+  a promise.
+- Absent `CHANGES.manifest`, no check applies (legacy engagements that
+  made no tracked changes).
+
+`changes.py --cleanup-status` lists open changes with their revert
+plans — the operator's close-out checklist, generated, never hand-kept.
+
 ---
 
 ## 7. Reporting (SELF/blocks/report-profiles.md)
@@ -830,7 +1060,7 @@ document body itself).
 
 ### 7.5 Coverage and objectives (data-derived, mandatory)
 
-Two report sections are **generated from disk, never hand-written**:
+Report sections are **generated from disk, never hand-written**:
 
 - **What was NOT tested** (§7.2 item 5) is the set of
   *in-scope-but-untested* SCENARIOS items from the coverage ledger
@@ -844,6 +1074,17 @@ Two report sections are **generated from disk, never hand-written**:
   objective with status, the `proven`-tier findings that anchor it, and
   the attack-path position. An objective marked `achieved` with no
   anchoring finding cannot appear (it is refused at transition, §2.5).
+- **Scope drift** (§6.9) is the discovered-asset register: every
+  `out-of-scope`/`unknown` asset with its adjudication (scope widened,
+  or explicit rejection), and every discovered asset that was confirmed
+  `in-scope`. Reportgen refuses to emit a report with an unadjudicated
+  drift entry — the section is the record that nothing was touched
+  outside authorization.
+- **Target changes and cleanup** (§6.10) is the change register: every
+  tester-introduced change, its revert plan, and its state
+  (`reverted`/`attested`/`withdrawn`), with `attested` (non-revertable)
+  changes surfaced as residual/known-risk items. Reportgen refuses to
+  emit a report listing an `open` change.
 
 Coverage is reported per recognized standard (WSTG / PTES / ATT&CK) as
 `tested / total` and a percentage; a standard with zero seeded items is
@@ -956,7 +1197,12 @@ and notifies the principal out of band, then waits for `clear`:
 - repeated loop violations (exit 7) — three consecutive illegal
   transitions or phase-illegal authorizations signal a misframed
   engagement, not a retry loop;
-- a `report-only` loot item past its required destruction point (§6.8).
+- a discovered asset classified `out-of-scope` (§6.9) — scope drift is
+  escalated to the principal before any further target-touching action,
+  and stays halted until the register entry is adjudicated;
+- a `report-only` loot item past its required destruction point (§6.8);
+- three consecutive over-budget phases (§2.8) — recurring time-box
+  overruns indicate a misframed engagement, not a busy one.
 
 `AUTH.md` may name a `notify:` list (out-of-band channel/contacts,
 optional, superseded by the escalation contact in §3.1). Notification is
@@ -973,7 +1219,7 @@ A mode pack is a declarative file:
 # modes/redteam.yaml
 mode: redteam
 phases: [plan, recon, initial-access, persistence-limited, objectives,
-         cover-tracks-limited, retest, report]
+         cover-tracks-limited, retest, report, close]
 phase_classes:
   plan:  [passive]
   recon: [passive, scan]
@@ -983,6 +1229,11 @@ phase_classes:
   cover-tracks-limited: [postex, exfil-report]
   retest: [passive, scan, enum]
   report: []
+  close: []
+timebox:                    # per-phase dwell ceiling (§2.8); optional
+  recon: 4h
+  objectives: 12h
+  report: 4h
 report_profile: redteam
 objectives_required: true          # redteam/bounty must declare objectives
 additional_roe:
@@ -1006,7 +1257,13 @@ Constraints:
   `report`, and (for modes with remediation) `retest`; each phase name
   must appear as a key in `phase_classes` with the action classes legal
   in it. An unknown class name in `phase_classes` (`extra_classes` from
-  §5 aside) fails at scaffold time.
+  §5 aside) fails at scaffold time. A pack may declare `close` as a
+  final phase (§2.1/§2.2); when it does, the close-out guards
+  (`changes:none-unreverted`, `assets:resolved`) are seeded into the
+  `LOOP.md` template's `close` `entry_criteria`.
+- `timebox` (§2.8) is an optional per-phase dwell-ceiling map; a key
+  naming a phase not in `phases`, or a value that is not a duration
+  (`<n>h`/`<n>m`), fails at scaffold time. Absent, no dwell enforcement.
 - `objectives_required: true` (redteam, bounty) makes a `LOOP.md` with
   no objectives a scaffold-time failure (§2.1); other modes accept an
   empty objectives list.
@@ -1023,11 +1280,13 @@ tests block release; there is no waiver path.
 
 | Suite | Must cover |
 |---|---|
-| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5) |
-| test_loop.py | LOOP.md parse + unknown-key rejection; phase-transition legality along mode order; entry-criteria enforcement; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity |
+| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5); scope-drift refusal of a registered `out-of-scope`/`unknown` asset (§4.8); time-box refusal of an over-budget phase (§2.8) |
+| test_loop.py | LOOP.md parse + unknown-key rejection (incl. `exit_criteria`/`timebox`); phase-transition legality along mode order; entry-criteria enforcement; **exit-criteria enforcement** (leaving with unmet `exit_criteria` → exit 7); `close` reachable only from `report`; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; `phase_entered_at`/`armed_at` stamping; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity |
+| test_assets.py | discovery requires a backing decision id; classification derived (in-scope/out-of-scope/unknown); hostname resolving outside scope → `out-of-scope`; cannot hand-mark `in-scope`; manifest hash-chain + append-only; `--reject` adjudication; `assets:resolved` predicate false while unadjudicated |
+| test_changes.py | record requires an authorize decision of a modifying class; missing `--revert-plan` refusal; `--non-revertable` flag path; `--revert` requires a phase-legal decision; `--attest` validates approver against the principal set (agent self-attest refusal); `--withdraw`; `changes:none-unreverted` predicate false while any change is open; manifest hash-chain |
 | test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown; data_handling policy enforcement (§5.5) |
 | test_findings.py | lifecycle transition legality; evidence-chain requirement; validation-tier floor; retest transitions (fixed/re-opened); hand-edit detection; quarantine flow; redaction preflight refusals |
-| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence |
+| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence; scope-drift section presence; open-change refusal |
 | test_library.py | missing-## Signals refusal; sanitization completeness; hash-chain verification; reuse counter |
 | test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, class/phase/standard annotation parsing, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
 | test_oracle.py | halt immediacy; report-only exception; agent self-clear refusal; authorized-human clear |
@@ -1052,12 +1311,21 @@ tests block release; there is no waiver path.
   chat, but the chat announcement is never the authorization — the disk
   record is.
 - Never change the current phase except through `scope.py
-  --action=phase`, and never advance a phase whose entry criteria are
-  unmet or whose exit gate is unapproved — the loop refuses; do not
-  work around it.
+  --action=phase`, and never advance a phase whose entry criteria or
+  exit criteria are unmet, whose exit gate is unapproved, or that is
+  over its time-box budget (except toward `report`) — the loop refuses;
+  do not work around it.
 - Never mark an objective `achieved` without a `proven`-tier finding
   anchoring it (§2.5), and never assert coverage — coverage is derived
   from the ledger (§2.4), not from a claim.
+- Never treat a discovered target as in scope by having touched it: a
+  discovered asset must be registered (§6.9) and either confirmed
+  in-scope or adjudicated by the principal; a target cannot be
+  "discovered into scope."
+- Never make a change to a target without registering it with a revert
+  plan (§6.10), and never claim the target was left as found — cleanup
+  is a `CHANGES.manifest` fact the CLOSE transition checks, not a
+  statement in chat.
 - If asked to do something this spec forbids, refuse, cite the
   section, and log the request as an audit event.
 
@@ -1068,8 +1336,9 @@ tests block release; there is no waiver path.
 ```
 OPENHARNESS-SEC-SPEC.md (this file)
   > SELF/blocks/* (in listed order: loop-contract, authorization,
-    scope-enforcement, roe-contract, finding-contract, report-profiles,
-    technique-library, blueprints)
+    scope-enforcement, roe-contract, finding-contract,
+    asset-change-contract, report-profiles, technique-library,
+    blueprints)
   > CONTRACTS.md (summary only — must match this file)
   > mode packs
   > templates
@@ -1171,6 +1440,45 @@ they were produced under.
   Engagements scaffolded under ≤ 1.7.0 remain valid: a `LOOP.md`
   without an armed `state.json` changes nothing until the operator
   drives the loop.
+- **1.9.0 — the asset/change-aware, time-boxed loop** (additive). The
+  1.8.0 loop could refuse an illegal action, but it could not see what
+  the engagement *discovered* or *changed*, could not machine-check
+  that a phase was actually done, and could not bound how long a phase
+  ran. 1.9.0 closes those four gaps:
+  - **Discovered-asset register + scope-drift guard** (§6.9,
+    `skills/assets.py`, `assets/ASSETS.manifest`): recon-discovered
+    targets (LB members, redirect/DNS/advertised hosts) are registered
+    and *derived*-classified `in-scope|out-of-scope|unknown` against
+    `scope.json`; once the register exists the choke point refuses any
+    `out-of-scope`/`unknown` target (§4.8) — a target cannot be
+    "discovered into scope" — and CLOSE refuses until every drift entry
+    is adjudicated.
+  - **Tester-introduced-change register + cleanup attestation**
+    (§6.10, `skills/changes.py`, `changes/CHANGES.manifest`): every
+    modifying action is recorded with a revert plan and a backing
+    authorize decision; revert is itself authorized; non-revertable
+    changes need principal attestation; the `close` phase's
+    `entry_criteria` refuse it while any change is open — machine
+    cleanup, not a promise.
+  - **Machine exit criteria** (§2.3): `exit_criteria` (keyed by phase)
+    are checked before *leaving* a phase, alongside the existing
+    `entry_criteria`; new predicates `findings:min-tier=`,
+    `min-proven:`, `objectives:all-resolved`, `changes:none-unreverted`,
+    `assets:resolved`. The `close` phase (declared per mode) is the
+    terminal transition, reachable only from `report`.
+  - **Engagement time-boxing** (§2.8): `LOOP.md` `timebox` (seeded from
+    the mode pack) sets a per-phase dwell ceiling; state records
+    `armed_at`/`phase_entered_at`; an over-budget phase draws the loop
+    down to `report` (exit 7 otherwise) and refuses target-touching
+    authorizes — a human-written `.auth/timebox/<phase>.extended` is the
+    only extension.
+  - New `SELF/blocks/asset-change-contract.md` (precedence #2 block,
+    §13). Mode packs gain `close` and an optional `timebox` block. New
+    suites `tests/test_assets.py`, `tests/test_changes.py`; `test_loop`
+    and `test_scope` extended.
+  Fully additive: a `LOOP.md` with no `exit_criteria`/`timebox`/`close`,
+  and an engagement with no `assets/` or `changes/` directory, behaves
+  exactly as under 1.8.0.
 
 ---
 

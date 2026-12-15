@@ -72,6 +72,10 @@ def main(argv=None) -> int:
     (eng_dir / ".auth" / "gates").mkdir(exist_ok=True)
     (eng_dir / "findings").mkdir(exist_ok=True)
     (eng_dir / "report").mkdir(exist_ok=True)
+    # ledger dirs (§6.9/§6.10) — created empty; the fill-on-first-write
+    # manifests (ASSETS.manifest / CHANGES.manifest) are not seeded here.
+    (eng_dir / "assets").mkdir(exist_ok=True)
+    (eng_dir / "changes").mkdir(exist_ok=True)
     if args.mode == "blueteam":
         (eng_dir / "blue").mkdir(exist_ok=True)
 

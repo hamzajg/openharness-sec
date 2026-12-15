@@ -4,7 +4,7 @@ Only the principal may edit this file. Any edit forces re-validation.
 
 ## LOOP
 mode: bounty
-phases: [plan, recon, validate, retest, report]
+phases: [plan, recon, validate, retest, report, close]
 current_phase: plan
 phase_classes:
   plan: [passive]
@@ -12,9 +12,17 @@ phase_classes:
   validate: [scan, enum, exploit]
   retest: [passive, scan, enum]
   report: []
+  close: []
 entry_criteria:
   recon: [scenarios:passive-present]
+  close: [changes:none-unreverted, assets:resolved]
+exit_criteria:
+  exploit: [findings:min-tier=reproduced]
 exit_gates: []
+timebox:
+  recon: 4h
+  validate: 8h
+  report: 4h
 objectives:
   - id: O-1
     statement: "REPLACE with the engagement objective"

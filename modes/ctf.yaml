@@ -1,11 +1,17 @@
 mode: ctf
-phases: [plan, recon, exploit, postex, report]
+phases: [plan, recon, exploit, postex, report, close]
 phase_classes:
   plan: [passive]
   recon: [passive, scan]
   exploit: [enum, exploit]
   postex: [postex, exfil-report]
   report: []
+  close: []
+timebox:
+  recon: 2h
+  exploit: 8h
+  postex: 4h
+  report: 2h
 objectives_required: false
 report_profile: ctf
 additional_roe:

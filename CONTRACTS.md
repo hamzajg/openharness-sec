@@ -1,7 +1,7 @@
 # CONTRACTS.md — openharness-sec
 
 Contract inventory and sync status. The governing specification is
-`OPENHARNESS-SEC-SPEC.md` v1.8.0 (single-source, normative). This file is a
+`OPENHARNESS-SEC-SPEC.md` v1.9.0 (single-source, normative). This file is a
 derived summary only — where it conflicts with the spec, the spec wins.
 
 ## Owned contracts (sec-specific, normative order)
@@ -13,6 +13,7 @@ derived summary only — where it conflicts with the spec, the spec wins.
 | Scope enforcement | `SELF/blocks/scope-enforcement.md` | §4 | `skills/scope.py`, `skills/runtool.py` |
 | ROE | `SELF/blocks/roe-contract.md` | §5 | `skills/scope.py`, `skills/runtool.py` |
 | Findings | `SELF/blocks/finding-contract.md` | §6 | `skills/findings.py` |
+| Asset & change | `SELF/blocks/asset-change-contract.md` | §6.9/§6.10 | `skills/assets.py`, `skills/changes.py` |
 | Report profiles | `SELF/blocks/report-profiles.md` | §7 | `skills/reportgen.py` |
 | Technique library | `SELF/blocks/technique-library.md` | §8 | `skills/library.py` |
 | Blueprints | `SELF/blocks/blueprints.md` | §8.4 | `skills/blueprint.py` |
@@ -49,8 +50,8 @@ conflict with the engagement lifecycle in spec §2.
 
 1. `OPENHARNESS-SEC-SPEC.md` — this file's parent spec
 2. `SELF/blocks/*` in listed order: loop-contract, authorization,
-   scope-enforcement, roe-contract, finding-contract, report-profiles,
-   technique-library, blueprints
+   scope-enforcement, roe-contract, finding-contract,
+   asset-change-contract, report-profiles, technique-library, blueprints
 3. `CONTRACTS.md` (this summary — must match the spec)
 4. mode packs (`modes/*.yaml`)
 5. templates (`templates/`)
