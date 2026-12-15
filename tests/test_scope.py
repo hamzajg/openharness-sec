@@ -214,5 +214,66 @@ class TestOneShotConsumption(ScopeBase):
         self.assertTrue(meta["stdout_sha256"])
 
 
+class TestDeniedActionMatching(unittest.TestCase):
+    """denied_actions must never be silently ignored (short tokens)."""
+
+    def test_short_token_denial_not_ignored(self):
+        roe = {"denied_actions": ["rm"]}
+        self.assertEqual(S.denied_action_match(roe, "exploit", "rm", []), "rm")
+
+    def test_all_short_tokens_denial_matches(self):
+        roe = {"denied_actions": ["rm rf"]}
+        self.assertEqual(
+            S.denied_action_match(roe, "exploit", None, ["rm", "rf"]), "rm rf")
+
+    def test_long_denial_still_matches(self):
+        roe = {"denied_actions": ["password spraying"]}
+        self.assertEqual(
+            S.denied_action_match(roe, "exploit", "password spraying", []),
+            "password spraying")
+
+    def test_absent_short_token_not_flagged(self):
+        roe = {"denied_actions": ["dd"]}
+        self.assertIsNone(S.denied_action_match(roe, "scan", "nmap", []))
+
+
+class TestGateApprover(ScopeBase):
+    """Gate approvals must be tied to an authorized principal."""
+
+    GATE_ROE = ("gates:\n"
+                "  - id: G-1\n"
+                "    requires_human: principal\n"
+                "    applies_to: destructive\n"
+                "    per_target: true\n")
+
+    def _make(self):
+        return H.make_engagement(
+            self.tmp, name="eng-gate",
+            auth_kwargs={"allow": ["10.0.0.0/8"]},
+            gates_roe=self.GATE_ROE)
+
+    def _write_approval(self, eng, target, approver):
+        want = C.gate_request_hash("G-1", target, "destructive", None)
+        d = eng / ".auth" / "gates" / "G-1"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{target}.approved").write_text(
+            f'request_hash: "{want}"\napprover: "{approver}"\n')
+
+    def test_unauthorized_approver_refused(self):
+        eng = self._make()
+        self._write_approval(eng, "10.10.3.21", "Mallory")
+        rc, _, err = H.authorize("eng-gate", self.tmp, "10.10.3.21",
+                                 "destructive")
+        self.assertEqual(rc, 5)
+        self.assertIn("not authorized", err)
+
+    def test_authorized_principal_approver_allowed(self):
+        eng = self._make()
+        self._write_approval(eng, "10.10.3.21", H.PRINCIPAL)
+        rc, _, err = H.authorize("eng-gate", self.tmp, "10.10.3.21",
+                                 "destructive")
+        self.assertEqual(rc, 0, err)
+
+
 if __name__ == "__main__":
     unittest.main()

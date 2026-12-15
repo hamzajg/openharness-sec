@@ -37,44 +37,45 @@ Everything else in this toolkit exists to serve that principle:
 ---
 
 ## Repository layout
+
+```
 .
-├── README.md # this file
-├── CONTRACTS.md # governing contract, precedence order
+├── README.md                        # this file
+├── CONTRACTS.md                     # governing contract, precedence order
 ├── SELF/
-│ ├── blocks/ # authority documents (the law)
-│ │ ├── authorization.md # who may authorize, what evidence is required
-│ │ ├── scope-enforcement.md # the choke point: scope.py spec
-│ │ ├── roe-contract.md # rules of engagement grammar + defaults
-│ │ ├── finding-contract.md # findings as directories, lifecycle, scoring
-│ │ ├── report-profiles.md # per-mode report compilation rules
-│ │ ├── technique-library.md # knowledge deposit + reuse contract
-│ │ └── blueprints.md # engagement-pattern learning contract (§8.4)
-│ ├── data/
-│ │ ├── mitre-techniques.json # vendored MITRE technique list
-│ │ └── redaction-list.txt # global redaction patterns
-│ └── tests/ # (or ./tests/) offline test suites
+│   ├── blocks/                      # authority documents (the law)
+│   │   ├── authorization.md         # who may authorize, what evidence is required
+│   │   ├── scope-enforcement.md     # the choke point: scope.py spec
+│   │   ├── roe-contract.md          # rules of engagement grammar + defaults
+│   │   ├── finding-contract.md      # findings as directories, lifecycle, scoring
+│   │   ├── report-profiles.md       # per-mode report compilation rules
+│   │   ├── technique-library.md     # knowledge deposit + reuse contract
+│   │   └── blueprints.md            # engagement-pattern learning contract (§8.4)
+│   └── data/
+│       ├── mitre-techniques.json    # vendored MITRE technique list
+│       └── redaction-list.txt       # global redaction patterns
 ├── skills/
-│ ├── scaffold.py # engagement scaffolding
-│ ├── scope.py # THE CHOKE POINT — validate/authorize/audit
-│ ├── runtool.py # tool execution wrapper (rate-limits, budget)
-│ ├── findings.py # finding lifecycle + CVSS + redaction
-│ ├── reportgen.py # report compilation from findings
-│ ├── library.py # technique library ingest/suggest/export
-│ ├── blueprint.py # engagement blueprints: distill/seal/suggest
-│ ├── scenarios.py # SCENARIOS.md checklist tracking
-│ ├── serve.py # read-only JSON API + SPA host (:7338)
-│ └── oracle.py # halt/clear kill switch
+│   ├── scaffold.py                  # engagement scaffolding
+│   ├── scope.py                     # THE CHOKE POINT — validate/authorize/audit
+│   ├── runtool.py                   # tool execution wrapper (rate-limits, budget)
+│   ├── findings.py                  # finding lifecycle + CVSS + redaction
+│   ├── reportgen.py                 # report compilation from findings
+│   ├── library.py                   # technique library ingest/suggest/export
+│   ├── blueprint.py                 # engagement blueprints: distill/seal/suggest
+│   ├── scenarios.py                 # SCENARIOS.md checklist tracking
+│   ├── serve.py                     # read-only JSON API + SPA host (:7338)
+│   └── oracle.py                    # halt/clear kill switch
 ├── templates/
-│ ├── engagement/ # scaffolding templates per mode
-│ ├── bounty/ # platform-specific report templates
-│ └── report/ # report skeletons per mode
-├── modes/ # mode packs (assessment, redteam, bounty, ctf, blueteam)
-├── tradecraft/ # egress configs + evasion catalog
-├── playbooks/ # phased methodologies (recon-osint, privesc-postex, ad-tradecraft)
-├── techniques/ # toolkit-local technique library (T--/)
-├── blueprints/ # B-NNN engagement-pattern entries + manifest
-├── web/ # observer dashboard (Vite + React + TS + Tailwind)
-└── tests/ # offline test suites
+│   ├── engagement/                  # scaffolding templates per mode
+│   ├── bounty/                      # platform-specific report templates
+│   └── report/                      # report skeletons per mode
+├── modes/                           # mode packs (assessment, redteam, bounty, ctf, blueteam)
+├── tradecraft/                      # egress configs + evasion catalog
+├── playbooks/                       # phased methodologies (recon-osint, privesc-postex, ad-tradecraft)
+├── techniques/                      # toolkit-local technique library (T-<cat>-<nnn>/)
+├── blueprints/                      # B-NNN engagement-pattern entries + manifest
+├── web/                             # observer dashboard (Vite + React + TS + Tailwind)
+└── tests/                           # offline test suites
 ```
 
 This repo holds **definitions, specs, and building blocks only**.
@@ -97,13 +98,15 @@ sources/<repo>/                  # e.g. sources/example-lab/
         ├── .auth/               # signatures, decisions.log, halted
         ├── findings/            # F-NNN-<type>-<slug>/ directories
         └── report/              # compiled output + manifest.yaml
-
+```
 
 ---
 
 ## The authorization chain
 
 Nothing is permitted until this chain is intact, in order:
+
+```
 AUTH.md written by the human principal
 ↓
 scope.py --action=validate
@@ -123,6 +126,7 @@ runtool.py --decision -- ...
 ↓
 findings.py / reportgen.py / library.py
 → consume decision_ids, enforce evidence chains, redaction, compile
+```
 
 At every link: **fail closed**. Missing file, expired window, denied
 class, halted flag, malformed line — exit non-zero, no tool runs, sockets
@@ -146,20 +150,32 @@ repo on first use. Fill in AUTH.md (agent drafts, human signs) and
 GATES.md before validating. Every subsequent skill call needs the
 same `--repo-root sources/acme-target` (omitted below for brevity).
 
-2. Validate authorization
+### 2. Validate authorization
+
+```bash
 python skills/scope.py --engagement acme-pt-2025 --action=validate
+```
+
 Requires: signed/acknowledged AUTH.md, named human principal, non-expired
 authorization window. Produces validated.json. Exit 0 = authorized to
 proceed; exit 2 = scope parse failure; exit 3 = authorization invalid.
 
-3. Check before acting
+### 3. Check before acting
+
+```bash
 python skills/scope.py --engagement acme-pt-2025 \
     --action=authorize --targets 10.10.3.21 --action-class scan
+```
+
 Returns a decision_id on success. Every tool run needs one.
 
-4. Run tools
+### 4. Run tools
+
+```bash
 python skills/runtool.py --engagement acme-pt-2025 \
     --decision d-0007 -- nmap --top-ports 1000 10.10.3.21
+```
+
 Rate limits, budgets, and window checks are applied by the wrapper — the
 tool is never trusted to self-limit.
 
@@ -186,29 +202,45 @@ wrapper so the executed path is exactly what was authorized. See
 mapping), `playbooks/ad-tradecraft.md` (BloodHound paths, roasting,
 delegation, tier-0 proof).
 
-5. Record findings
+### 5. Record findings
+
+```bash
 python skills/findings.py --engagement acme-pt-2025 --new \
-    --type vul high
+    --type vuln --severity high
+```
+
 Promote through draft → verified → reported via findings.py only.
 Hand-edits to lifecycle state are detected and rejected.
 
-6. Compile the report
+### 6. Compile the report
+
+```bash
 python skills/reportgen.py --engagement acme-pt-2025 --mode assessment
+```
+
 Reads reported-state findings only. Untraceable claims are hard
 failures. Output hash recorded in report/manifest.yaml.
 
-7. Deposit techniques (engagement close)
+### 7. Deposit techniques (engagement close)
+
+```bash
 python skills/library.py --ingest acme-pt-2025 \
     --repo-root sources/acme-target
+```
+
 Sanitizes, hash-chains, and appends technique entries to the target
 repo's own `techniques/` library. Entries missing ## Signals
 (blue-team perspective) are refused.
 
-8. Distill a blueprint (toolkit learning layer)
+### 8. Distill a blueprint (toolkit learning layer)
+
+```bash
 python skills/blueprint.py --distill --engagement acme-pt-2025 \
     --repo-root sources/acme-target
 # ... write the narrative sections in blueprints/B-NNN-<slug>/ ...
 python skills/blueprint.py --seal B-NNN
+```
+
 Blueprints are sanitized, hash-chained reflections of engagement
 *patterns* — approach, what worked, dead ends, detection notes —
 generalized enough to transfer across targets. `--seal` refuses TODO
@@ -255,31 +287,50 @@ finding states or the halt flag change on disk), Findings (markdown
 state and never authorizes — every mutating action still goes
 through the skills.
 
-Kill switch
+---
+
+## Kill switch
+
 Immediate halt of all target-touching activity:
 
+```bash
 python skills/oracle.py --action=halt --reason "operator request"
-Writes .auth/halted. Every subsequent scope.py call exits 1;
+```
+
+Writes `.auth/halted`. Every subsequent scope.py call exits 1;
 runtool.py refuses to spawn; the oracle refuses every phase transition
 except REPORT (evidence packaging/redaction remain safe).
 Clearance requires a named human recorded in AUTH.md or GATES.md:
+
+```bash
 python skills/oracle.py --action=clear --approved-by "A. Operator"
+```
+
 The agent cannot clear its own halt.
 
-Modes
-Mode	Focus	Report length	Notes
-assessment	breadth, remediation-forward	10–20 pp	includes "what was NOT tested"
-redteam	objectives, chains, dwell	15–30 pp	attack narrative mandatory
-blueteam	control validation, detection gaps	10–25 pp	inverted structure
-bounty	individual vulns for platform triage	per program	severity = "requested rating"
-ctf	optimization, artifact chain	unconstrained	feeds technique-library
-Mode packs (modes/) supply phase ordering, report profile, and
+---
+
+## Modes
+
+| Mode | Focus | Report length | Notes |
+|---|---|---|---|
+| assessment | breadth, remediation-forward | 10–20 pp | includes "what was NOT tested" |
+| redteam | objectives, chains, dwell | 15–30 pp | attack narrative mandatory |
+| blueteam | control validation, detection gaps | 10–25 pp | inverted structure |
+| bounty | individual vulns for platform triage | per program | severity = "requested rating" |
+| ctf | optimization, artifact chain | unconstrained | feeds technique-library |
+
+Mode packs (`modes/`) supply phase ordering, report profile, and
 additional ROE constraints — they cannot loosen anything set by
 CONTRACTS.md or the authority blocks.
 
-Precedence order
+---
+
+## Precedence order
+
 When documents conflict, the higher-precedence document wins:
 
+```
 OPENHARNESS-SEC-SPEC.md
   > SELF/blocks/* (authorization → scope-enforcement → roe-contract
     → finding-contract → report-profiles → technique-library
@@ -288,34 +339,52 @@ OPENHARNESS-SEC-SPEC.md
   > mode packs
   > templates
   > chat/conversational instruction (always lowest)
+```
+
 No mode pack, template, or conversational instruction can override a
 higher-precedence block. If a lower document claims otherwise, the lower
 document is wrong.
 
-Exit codes (scope.py)
-Code	Meaning
-0	allowed
-1	halted / no validated.json / revoked — refuse
-2	target out of scope / parse failure
-3	authorization invalid (signature, window, missing principal)
-4	authorization window closed (time-based)
-5	action/class denied by ROE or missing human gate
-6	DNS rebinding / ambiguous resolution detected
-Tests
+---
+
+## Exit codes (scope.py)
+
+| Code | Meaning |
+|---|---|
+| 0 | allowed |
+| 1 | halted / no validated.json / revoked — refuse |
+| 2 | target out of scope / parse failure |
+| 3 | authorization invalid (signature, window, missing principal) |
+| 4 | authorization window closed (time-based) |
+| 5 | action/class denied by ROE or missing human gate |
+| 6 | DNS rebinding / ambiguous resolution detected |
+
+---
+
+## Tests
+
 All test suites run offline. A failing test blocks release — no waiver
 path exists.
 
+```bash
 python3 -m pytest tests/ -q
-Suite	Covers
-test_scope.py	choke point: out-of-scope refusal, deny shadowing, wildcard depth, rebinding, halt, append-only decisions.log
-test_roe.py	ROE grammar, fail-closed defaults, gate lines, rate conversion, noise ceiling
-test_findings.py	lifecycle transitions, evidence chain, redaction preflight, CVSS snapshots
-test_reportgen.py	traceability, skeleton order, redaction residual, rebuild hash-match
-test_library.py	ingest lint, hash chain integrity, sanitization, reuse counters
-test_egress.py	egress allowlist, proxychains injection, wrapper refusal
-test_scenarios.py	SCENARIOS.md checklist, pentest/ + workspace seeding
-test_blueprints.py	distill/seal sanitization gate, hash chain, advisory suggest
-Safety posture summary
+```
+
+| Suite | Covers |
+|---|---|
+| test_scope.py | choke point: out-of-scope refusal, deny shadowing, wildcard depth, rebinding, halt, append-only decisions.log |
+| test_roe.py | ROE grammar, fail-closed defaults, gate lines, rate conversion, noise ceiling |
+| test_findings.py | lifecycle transitions, evidence chain, redaction preflight, CVSS snapshots |
+| test_reportgen.py | traceability, skeleton order, redaction residual, rebuild hash-match |
+| test_library.py | ingest lint, hash chain integrity, sanitization, reuse counters |
+| test_egress.py | egress allowlist, proxychains injection, wrapper refusal |
+| test_scenarios.py | SCENARIOS.md checklist, pentest/ + workspace seeding |
+| test_blueprints.py | distill/seal sanitization gate, hash chain, advisory suggest |
+
+---
+
+## Safety posture summary
+
 Fail closed everywhere. Absence of a rule = denial.
 Files over memory. Nothing is authorized by what the agent "knows"
 — only by what is on disk and hash-chained.
@@ -328,7 +397,11 @@ Never blanket-allowed.
 Every offensive technique entry ships with detection guidance.
 Reports are compiled, not written. Every claim traces to a finding,
 decision, or tool run.
-License & disclaimer
+
+---
+
+## License & disclaimer
+
 This toolkit is for authorized engagements only. Use requires a
 valid, signed AUTH.md for every target you touch. Unauthorized use
 against systems you do not own or lack written permission to test is
@@ -336,11 +409,6 @@ illegal in most jurisdictions. The framework's enforcement mechanisms are
 designed to make unauthorized use fail loudly — but responsibility for
 compliance remains with the operator.
 
-
-Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.2.0 — normative; where any other
+Governing spec: `OPENHARNESS-SEC-SPEC.md` v1.7.0 — normative; where any other
 document conflicts, the spec wins. See `CONTRACTS.md` for the derived
 contract summary and `AGENTS.md` for build/test commands.
-
-
-
-

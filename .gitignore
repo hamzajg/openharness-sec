@@ -8,3 +8,14 @@ sources/
 # web dashboard
 web/node_modules/
 web/dist/
+web/tsconfig.tsbuildinfo
+
+# scanner / tool output artifacts — raw evidence belongs under
+# pentest/<eng>/findings/<E-NNN>/, never the repo root
+nikto_*.{json,txt,xml,csv}
+nmap_*.{xml,txt,nmap,gnmap}
+*.nessus
+gobuster_*.txt
+ffuf_*.json
+feroxbuster_*.txt
+dirb_*.txt

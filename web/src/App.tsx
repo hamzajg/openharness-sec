@@ -80,7 +80,7 @@ function Brand({ className }: { className?: string }) {
       <span className="min-w-0">
         <span className="block text-sm font-semibold tracking-tight text-ink">openharness-sec</span>
         <span className="block text-[10px] uppercase tracking-wider text-ink-faint">
-          observer · spec 1.3.0
+          observer · spec 1.7.0
         </span>
       </span>
     </Link>

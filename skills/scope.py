@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import re
 import socket
 import sys
 from pathlib import Path
@@ -255,11 +256,20 @@ def denied_action_match(roe: dict, action_class: str, tool: str | None,
         haystacks.append(Path(str(tool).split()[0]).name)
     haystacks.extend(targets)
     hay = " ".join(haystacks).lower()
+    hay_tokens = set(re_split_words(hay))
     for denial in roe.get("denied_actions") or []:
         d = str(denial).lower()
+        words = re_split_words(d)
+        if not words:
+            continue
         # keyword match: all significant words of the denial appear
-        words = [w for w in re_split_words(d) if len(w) > 2]
-        if words and all(w in hay for w in words):
+        sig = [w for w in words if len(w) > 2]
+        if sig:
+            if all(w in hay for w in sig):
+                return str(denial)
+        elif all(w in hay_tokens for w in words):
+            # every token is short (e.g. 'rm', 'dd', 'rm rf'): match on
+            # whole tokens so such denials are not silently ignored
             return str(denial)
     # MITRE technique match: denial may be a technique id like T1190
     for denial in roe.get("denied_actions") or []:
@@ -270,8 +280,7 @@ def denied_action_match(roe: dict, action_class: str, tool: str | None,
 
 
 def re_split_words(s: str):
-    import re as _re
-    return _re.findall(r"[a-z0-9]+", s)
+    return re.findall(r"[a-z0-9]+", s)
 
 
 def find_gate(roe: dict, action_class: str) -> dict | None:
@@ -285,11 +294,13 @@ def find_gate(roe: dict, action_class: str) -> dict | None:
 def gate_approved(eng_dir: Path, gate: dict, target: str,
                   action_class: str, tool: str | None,
                   principals: set[str]) -> tuple[bool, str]:
-    approver_req = str(gate.get("requires_human", ""))
-    if approver_req and approver_req != "principal" \
-            and approver_req not in principals \
-            and approver_req.lower() != "principal":
-        return False, f"requires_human '{approver_req}' not an authorized principal"
+    approver_req = str(gate.get("requires_human", "")).strip()
+    # 'principal' (or empty) = any authorized principal; otherwise the
+    # named person must themselves be an authorized principal.
+    if approver_req and approver_req.lower() != "principal" \
+            and approver_req not in principals:
+        return False, \
+            f"requires_human '{approver_req}' not an authorized principal"
     gdir = Path(eng_dir) / ".auth" / "gates" / str(gate["id"])
     # per_target: approval file per target; non-per-target: 'any' file
     candidates = []
@@ -309,18 +320,19 @@ def gate_approved(eng_dir: Path, gate: dict, target: str,
             return False, f"gate approval {f} unparsable"
         if str(meta.get("request_hash", "")) != want_hash:
             return False, f"gate approval {f} request_hash mismatch"
-        approver = str(meta.get("approver", ""))
-        if approver not in principals and approver != approver_req \
-                and approver_req != "principal":
-            # approver must be an authorized principal regardless
-            if approver not in principals:
-                return False, f"approver '{approver}' not authorized"
+        approver = str(meta.get("approver", "")).strip()
+        # the recorded approver must always be an authorized principal
+        if approver not in principals:
+            return False, f"approver '{approver}' not authorized"
+        if approver_req and approver_req.lower() != "principal" \
+                and approver != approver_req:
+            return False, \
+                f"approver '{approver}' is not requires_human '{approver_req}'"
         return True, "ok"
     return False, f"missing gate approval for {gate['id']} on {target}"
 
 
 def _safe(target: str) -> str:
-    import re
     return re.sub(r"[^A-Za-z0-9_.-]", "_", target)
 
 
@@ -402,7 +414,6 @@ def cmd_validate(args) -> int:
         return 2
     # signature check
     text = (eng_dir / "AUTH.md").read_text(encoding="utf-8")
-    sig = C.auth_signature_block(text)
     ok, detail = verify_signature(eng_dir, auth)
     if not ok:
         expected = C.auth_body_hash(text)
@@ -449,7 +460,6 @@ def cmd_validate(args) -> int:
 
 
 def re_role_like(name: str) -> bool:
-    import re
     n = name.strip().lower()
     if n in ("we", "us", "team", "the team", "security team",
              "the security team", "it", "soc", "secops"):
@@ -580,10 +590,8 @@ def cmd_authorize(args) -> int:
         eprint("noise ceiling exceeded for this class (cooldown)")
         return 5
 
-    # target scope checks
+    # target scope checks (tests inject a resolver via monkeypatch)
     resolver = resolve_host
-    if args.repo_root:  # tests may inject via monkeypatch instead
-        pass
     bad = []
     for t in targets:
         ok_t, code, detail = check_target(t, scope, resolver=resolver)

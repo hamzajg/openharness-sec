@@ -410,6 +410,7 @@ def sse_events(handler: BaseHTTPRequestHandler, eng: Path) -> None:
     until the client disconnects.
     """
     handler.send_response(200)
+    _send_security_headers(handler)
     handler.send_header("Content-Type", "text/event-stream")
     handler.send_header("Cache-Control", "no-cache")
     handler.send_header("Connection", "keep-alive")
@@ -467,11 +468,29 @@ def overview() -> dict:
 
 # ---------------------------------------------------------------- http
 
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+        "connect-src 'self'; font-src 'self' data:; "
+        "base-uri 'none'; frame-ancestors 'none'; object-src 'none'"),
+}
+
+
+def _send_security_headers(handler: BaseHTTPRequestHandler) -> None:
+    for k, v in SECURITY_HEADERS.items():
+        handler.send_header(k, v)
+
+
 def json_response(handler: BaseHTTPRequestHandler, obj,
                   status: int = 200) -> None:
     body = json.dumps(obj, indent=2, sort_keys=True,
                       default=str).encode()
     handler.send_response(status)
+    _send_security_headers(handler)
     handler.send_header("Content-Type", "application/json")
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
@@ -482,6 +501,7 @@ def text_response(handler: BaseHTTPRequestHandler, text: str,
                   ctype: str = "text/plain; charset=utf-8") -> None:
     body = text.encode()
     handler.send_response(200)
+    _send_security_headers(handler)
     handler.send_header("Content-Type", ctype)
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
@@ -500,14 +520,16 @@ def serve_static(handler: BaseHTTPRequestHandler, path: str) -> bool:
     if not DIST.is_dir():
         return False
     rel = unquote(path).lstrip("/") or "index.html"
+    root = DIST.resolve()
     fp = (DIST / rel).resolve()
-    if not str(fp).startswith(str(DIST.resolve())) or \
+    if not str(fp).startswith(str(root) + os.sep) or \
             not fp.is_file():
         fp = DIST / "index.html"  # SPA fallback
         if not fp.is_file():
             return False
     ctype = MIME.get(fp.suffix, "application/octet-stream")
     handler.send_response(200)
+    _send_security_headers(handler)
     handler.send_header("Content-Type", ctype)
     handler.send_header("Content-Length", str(fp.stat().st_size))
     handler.end_headers()

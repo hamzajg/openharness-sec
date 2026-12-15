@@ -1,7 +1,7 @@
 # CONTRACTS.md — openharness-sec
 
 Contract inventory and sync status. The governing specification is
-`OPENHARNESS-SEC-SPEC.md` v1.3.0 (single-source, normative). This file is a
+`OPENHARNESS-SEC-SPEC.md` v1.7.0 (single-source, normative). This file is a
 derived summary only — where it conflicts with the spec, the spec wins.
 
 ## Owned contracts (sec-specific, normative order)
