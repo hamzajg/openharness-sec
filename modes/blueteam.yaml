@@ -1,5 +1,5 @@
 mode: blueteam
-phases: [plan, control-review, telemetry-map, validation, detection-gap, retest, report]
+phases: [plan, control-review, telemetry-map, validation, detection-gap, retest, report, close]
 phase_classes:
   plan: [passive]
   control-review: [passive, scan]
@@ -8,6 +8,13 @@ phase_classes:
   detection-gap: [passive]
   retest: [passive, scan, enum]
   report: []
+  close: []
+timebox:
+  control-review: 4h
+  telemetry-map: 2h
+  validation: 8h
+  detection-gap: 4h
+  report: 4h
 objectives_required: false
 report_profile: blueteam
 additional_roe:

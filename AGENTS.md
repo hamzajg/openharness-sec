@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.8.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v1.9.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -9,7 +9,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   (hash chains, YAML-subset parser, redaction). Public skills:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
   `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
-  `scenarios.py`, `loop.py`, `serve.py`, `oracle.py`.
+  `scenarios.py`, `loop.py`, `assets.py`, `changes.py`, `serve.py`,
+  `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
 - `templates/` — engagement/bounty/report skeletons.
@@ -37,7 +38,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
   GATES.md, SCENARIOS.md, LOOP.md, scope.json, validated.json, `.auth/`
-  incl. `state.json`, findings/, loot/, report/). `sources/` itself is
+  incl. `state.json`, findings/, assets/ (`ASSETS.manifest`), changes/
+  (`CHANGES.manifest`), loot/, report/). `sources/` itself is
   gitignored.
 - `tests/` — offline unittest/pytest suites.
 
@@ -70,10 +72,19 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   3 invalid authorization, 4 window closed/quiet hours, 5 ROE/gate
   denial, 6 resolution rebinding/ambiguous, 7 loop violation.
 - The engagement loop (§2) is machine-enforced: `LOOP.md` defines
-  phases/`phase_classes`/criteria; `.auth/state.json` holds the current
-  phase. Phase changes go **only** through `scope.py --action=phase`.
-  Once armed, `authorize` refuses a class illegal in the current phase
-  (and `runtool.py` re-checks at spawn).
+  phases/`phase_classes`/`entry_criteria`/`exit_criteria`/`timebox`;
+  `.auth/state.json` holds the current phase plus `armed_at`/
+  `phase_entered_at`. Phase changes go **only** through `scope.py
+  --action=phase`. Once armed, `authorize` refuses a class illegal in
+  the current phase (and `runtool.py` re-checks at spawn) and refuses a
+  time-boxed phase over budget. `close` (terminal phase) is refused
+  while a change is open or a drift entry is unadjudicated.
+- Discovered assets and tester-introduced changes are hash-chained
+  registers: `assets.py` (`assets/ASSETS.manifest` — scope-drift
+  classification; `out-of-scope`/`unknown` targets are refused at the
+  choke point) and `changes.py` (`changes/CHANGES.manifest` — revert
+  plan + authorized revert + principal attestation; CLOSE refuses an
+  open change). Both are ledgers, never authorizers.
 - Findings are directories with lifecycle `draft → verified →
   reported`; retest adds `fixed | re-opened → closed`. `reported` only
   via reportgen.py; retest only via `findings.py --retest`.

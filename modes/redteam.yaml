@@ -1,5 +1,5 @@
 mode: redteam
-phases: [plan, recon, initial-access, persistence-limited, objectives, cover-tracks-limited, retest, report]
+phases: [plan, recon, initial-access, persistence-limited, objectives, cover-tracks-limited, retest, report, close]
 phase_classes:
   plan: [passive]
   recon: [passive, scan]
@@ -9,6 +9,14 @@ phase_classes:
   cover-tracks-limited: [postex, exfil-report]
   retest: [passive, scan, enum]
   report: []
+  close: []
+timebox:
+  recon: 4h
+  initial-access: 8h
+  persistence-limited: 4h
+  objectives: 12h
+  cover-tracks-limited: 4h
+  report: 4h
 objectives_required: true
 report_profile: redteam
 additional_roe:

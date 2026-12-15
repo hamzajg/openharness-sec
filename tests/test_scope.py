@@ -8,6 +8,7 @@ import _common as C
 import scope as S
 import oracle
 import runtool
+import assets as A
 
 
 class ScopeBase(unittest.TestCase):
@@ -296,6 +297,65 @@ class TestGateApprover(ScopeBase):
         self._write_approval(eng, "10.10.3.21", H.PRINCIPAL)
         rc, _, err = H.authorize("eng-gate", self.tmp, "10.10.3.21",
                                  "destructive")
+        self.assertEqual(rc, 0, err)
+
+
+class TestScopeDrift(ScopeBase):
+    """Once the asset register exists, a registered out-of-scope/unknown
+    and unadjudicated target is refused at authorize (§4.8)."""
+
+    def _register_drift(self, target="172.16.0.1"):
+        rc, out, err = self.authorize("10.10.3.21", "scan")
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.run(A.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--discover", "--target",
+                                    target, "--decision", out.strip()])
+        self.assertEqual(rc, 0, err)
+        return target
+
+    def test_plain_out_of_scope_without_register(self):
+        rc, _, _ = self.authorize("172.16.0.1", "scan")
+        self.assertEqual(rc, 2)  # no register -> ordinary scope refusal
+
+    def test_registered_drift_refused_exit6(self):
+        t = self._register_drift()
+        rc, _, err = self.authorize(t, "scan")
+        self.assertEqual(rc, 6, err)
+        self.assertIn("scope drift", err)
+
+    def test_adjudicated_drift_no_longer_flagged(self):
+        t = self._register_drift()
+        rc, _, err = H.run(A.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--reject", "A-001",
+                                    "--note", "TEST-NET-3 placeholder"])
+        self.assertEqual(rc, 0, err)
+        rc, _, _ = self.authorize(t, "scan")
+        self.assertEqual(rc, 2)  # back to plain out-of-scope refusal
+
+
+class TestTimeboxRefusal(ScopeBase):
+    """An over-budget phase refuses target-touching authorize (§2.8)."""
+
+    FAR = "2090-06-01T00:00:00Z"
+
+    def _arm_recon(self):
+        rc, _, err = H.phase(self.name, self.tmp, "recon")
+        self.assertEqual(rc, 0, err)
+
+    def test_over_budget_refuses_target_touching(self):
+        self._arm_recon()
+        rc, _, err = self.authorize("10.10.3.21", "scan", now=self.FAR)
+        self.assertEqual(rc, 7, err)
+        self.assertIn("time-box", err)
+
+    def test_over_budget_allows_passive(self):
+        self._arm_recon()
+        rc, _, err = self.authorize("10.10.3.21", "passive", now=self.FAR)
+        self.assertEqual(rc, 0, err)
+
+    def test_within_budget_allows(self):
+        self._arm_recon()
+        rc, _, err = self.authorize("10.10.3.21", "scan")
         self.assertEqual(rc, 0, err)
 
 

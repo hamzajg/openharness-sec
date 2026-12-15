@@ -4,7 +4,7 @@ Only the principal may edit this file. Any edit forces re-validation.
 
 ## LOOP
 mode: redteam
-phases: [plan, recon, initial-access, persistence-limited, objectives, cover-tracks-limited, retest, report]
+phases: [plan, recon, initial-access, persistence-limited, objectives, cover-tracks-limited, retest, report, close]
 current_phase: plan
 phase_classes:
   plan: [passive]
@@ -15,9 +15,20 @@ phase_classes:
   cover-tracks-limited: [postex, exfil-report]
   retest: [passive, scan, enum]
   report: []
+  close: []
 entry_criteria:
   recon: [scenarios:passive-present]
+  close: [changes:none-unreverted, assets:resolved]
+exit_criteria:
+  exploit: [findings:min-tier=reproduced]
 exit_gates: []
+timebox:
+  recon: 4h
+  initial-access: 8h
+  persistence-limited: 4h
+  objectives: 12h
+  cover-tracks-limited: 4h
+  report: 4h
 objectives:
   - id: O-1
     statement: "REPLACE with the engagement objective"

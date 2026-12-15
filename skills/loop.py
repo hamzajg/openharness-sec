@@ -46,8 +46,8 @@ def eprint(m):
 
 def _empty_loop() -> dict:
     return {"mode": "", "phases": [], "current_phase": "",
-            "phase_classes": {}, "entry_criteria": {}, "exit_gates": [],
-            "objectives": []}
+            "phase_classes": {}, "entry_criteria": {}, "exit_criteria": {},
+            "timebox": {}, "exit_gates": [], "objectives": []}
 
 
 def load_loop_or_empty(eng_dir: Path) -> dict:

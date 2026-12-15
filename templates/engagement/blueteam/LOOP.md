@@ -4,7 +4,7 @@ Only the principal may edit this file. Any edit forces re-validation.
 
 ## LOOP
 mode: blueteam
-phases: [plan, control-review, telemetry-map, validation, detection-gap, retest, report]
+phases: [plan, control-review, telemetry-map, validation, detection-gap, retest, report, close]
 current_phase: plan
 phase_classes:
   plan: [passive]
@@ -14,7 +14,17 @@ phase_classes:
   detection-gap: [passive]
   retest: [passive, scan, enum]
   report: []
+  close: []
 entry_criteria:
   control-review: [scenarios:passive-present]
+  close: [changes:none-unreverted, assets:resolved]
+exit_criteria:
+  exploit: [findings:min-tier=reproduced]
 exit_gates: []
+timebox:
+  control-review: 4h
+  telemetry-map: 2h
+  validation: 8h
+  detection-gap: 4h
+  report: 4h
 objectives: []
