@@ -259,6 +259,95 @@ def creds_section(eng_dir: Path) -> str:
     return "\n".join(lines)
 
 
+def risk_section(eng_dir: Path) -> str:
+    """Risk and priority (§6.15): the register, priority-ranked (P1↔P4),
+    with derived severity, treatment, and status. Accepted risks are
+    surfaced as residual/known-risk items with their acceptance reason.
+    Derived from RISK.manifest — never hand-written."""
+    try:
+        risks = C.load_risk(eng_dir)
+    except C.YamlSubsetError as e:
+        return f"_(risk register unreadable: {e})_"
+    if not risks:
+        return "_(no risks recorded)_"
+    order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+    risks = sorted(risks, key=lambda r: (order.get(str(r.get("priority")), 9),
+                                         str(r.get("id"))))
+    lines = ["| Risk | Priority | Severity | Anchor | Treatment | Status |",
+             "|---|---|---|---|---|---|"]
+    for r in risks:
+        anchor = r.get("finding") or r.get("change") or "—"
+        lines.append(f"| `{r.get('id')}` | {r.get('priority')} | "
+                     f"{r.get('severity')} | `{anchor}` | "
+                     f"{r.get('treatment') or '—'} | {r.get('status')} |")
+    accepted = [r for r in risks if str(r.get("status")) == "accepted"]
+    if accepted:
+        lines += ["", "**Residual / accepted risk:**"]
+        for r in accepted:
+            lines.append(f"- `{r.get('id')}` ({r.get('severity')}) "
+                         f"accepted by `{r.get('accepted_by') or '?'}` — "
+                         f"{r.get('reason') or '(no reason)'}")
+    return "\n".join(lines)
+
+
+def impact_section(eng_dir: Path, roe: dict) -> str:
+    """Impact governance (§4.9): the sensitivity/ceiling declaration
+    (§5.7) and the derived blast tier per authorized decision — the
+    record that no action exceeded its ceiling without a covering gate."""
+    sens = (roe or {}).get("sensitivity")
+    if not sens:
+        return "_(no sensitivity declaration — governed impact not in force)_"
+    ceiling = (roe or {}).get("blast_radius_ceiling")
+    lines = ["**Declared sensitivity (§5.7):**", "",
+             "| Level | Targets |", "|---|---|"]
+    for lvl in C.SENSITIVITY_LEVELS:
+        tgs = ", ".join(f"`{t}`" for t in (sens.get(lvl) or []))
+        lines.append(f"| {lvl} | {tgs or '—'} |")
+    lines += ["", f"- default: `{sens.get('default')}`",
+              f"- blast_radius_ceiling: `{ceiling or '(none)'}`", "",
+              "**Derived blast per authorized decision (§4.9):**", "",
+              "| Decision | Class | Targets | Blast | Gate |",
+              "|---|---|---|---|---|"]
+    any_row = False
+    for rec in C.log_records(eng_dir):
+        if rec.get("action") != "authorize" \
+                or rec.get("result") != "allowed":
+            continue
+        blast = rec.get("blast")
+        if blast is None:
+            continue
+        any_row = True
+        targets = ", ".join(f"`{t}`" for t in (rec.get("targets") or []))
+        lines.append(f"| `{rec.get('id')}` | {rec.get('action_class')} | "
+                     f"{targets} | {blast} | {rec.get('gate') or 'none'} |")
+    if not any_row:
+        lines.append("| — | — | — | — | — |")
+    return "\n".join(lines)
+
+
+def killchain_section(eng_dir: Path, mode: str) -> str:
+    """ATT&CK kill-chain coverage (§2.9/§7.5): per profile tactic,
+    covered/gap, derived from the finding/detection ledgers — never
+    asserted. A mode that declares no `killchain:` profile reports the
+    absence rather than claiming 100%.
+    """
+    cov = C.killchain_coverage(eng_dir, {"mode": mode})
+    if not cov["has_profile"]:
+        return ("_(mode declares no killchain profile — kill-chain "
+                "coverage is not measured)_")
+    lines = ["| Tactic | State |", "|---|---|"]
+    for t in cov["profile"]:
+        lines.append(f"| {t} | "
+                     f"{'covered' if t in cov['covered'] else 'gap'} |")
+    lines += ["",
+              f"Kill-chain coverage: {len(cov['covered'])}/"
+              f"{len(cov['profile'])} ({cov['pct']}%)."]
+    if cov["gaps"]:
+        lines.append("Gaps (no demonstrated technique): "
+                     + ", ".join(cov["gaps"]) + ".")
+    return "\n".join(lines)
+
+
 def appendix(eng_dir: Path, decisions_digest: str) -> str:
     lines = ["## Appendix", "",
              f"- decisions.log sha256: `{decisions_digest}`",
@@ -344,6 +433,18 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {ctx['reproduction']}
 
+## Risk and priority
+
+{ctx['risk']}
+
+## Impact governance
+
+{ctx['impact']}
+
+## Kill-chain coverage
+
+{ctx['killchain']}
+
 ## Credential custody
 
 {ctx['credentials']}
@@ -392,6 +493,18 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Reproduction
 
 {ctx['reproduction']}
+
+## Risk and priority
+
+{ctx['risk']}
+
+## Impact governance
+
+{ctx['impact']}
+
+## Kill-chain coverage
+
+{ctx['killchain']}
 
 ## Credential custody
 
@@ -442,6 +555,18 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {ctx['reproduction']}
 
+## Risk and priority
+
+{ctx['risk']}
+
+## Impact governance
+
+{ctx['impact']}
+
+## Kill-chain coverage
+
+{ctx['killchain']}
+
 ## Credential custody
 
 {ctx['credentials']}
@@ -468,6 +593,18 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Reproduction
 
 {ctx['reproduction']}
+
+## Risk and priority
+
+{ctx['risk']}
+
+## Impact governance
+
+{ctx['impact']}
+
+## Kill-chain coverage
+
+{ctx['killchain']}
 
 ## Credential custody
 
@@ -501,6 +638,18 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Reproduction
 
 {ctx['reproduction']}
+
+## Risk and priority
+
+{ctx['risk']}
+
+## Impact governance
+
+{ctx['impact']}
+
+## Kill-chain coverage
+
+{ctx['killchain']}
 
 ## Credential custody
 
@@ -594,6 +743,18 @@ def main(argv=None) -> int:
         eprint("report refused — live credential(s): "
                + ", ".join(str(c.get("id")) for c in live))
         return 5
+    # risk preflight (§6.15/§7.5): a report is the record that no risk is
+    # left open — reportgen refuses while any register line is unresolved.
+    try:
+        open_risk = C.open_risks(eng_dir)
+    except C.YamlSubsetError as e:
+        eprint(f"risk register unreadable (fail closed): {e}")
+        return 1
+    if open_risk:
+        eprint("report refused — open risk(s): "
+               + ", ".join(f"{r.get('id')}({r.get('status')})"
+                           for r in open_risk))
+        return 5
 
     scope_obj = C.read_json(eng_dir / "scope.json") \
         if (eng_dir / "scope.json").exists() else {}
@@ -651,6 +812,9 @@ def main(argv=None) -> int:
         "reproduction": reproduction_section(eng_dir, findings),
         "detections": detection_section(eng_dir),
         "credentials": creds_section(eng_dir),
+        "risk": risk_section(eng_dir),
+        "impact": impact_section(eng_dir, roe),
+        "killchain": killchain_section(eng_dir, mode),
         "appendix": appendix(eng_dir, decisions_digest),
         "drift": drift_section(eng_dir),
         "changes": changes_section(eng_dir),

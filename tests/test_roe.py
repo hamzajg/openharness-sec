@@ -47,11 +47,20 @@ class TestFailClosed(RoeBase):
         self.assertEqual(rc, 0)
 
     def test_unknown_roe_key_rejected(self):
+        # 2.1.0: validate parses the ROE, so a typo fails closed at
+        # validation (exit 3) rather than surviving to authorize (§5.1).
+        import scaffold
         roe = "denied_classs: [scan]\n"  # typo
-        self.mk("eng-badkey", roe)
-        rc, _, err = H.authorize("eng-badkey", self.tmp, "10.10.1.1",
-                                 "scan")
-        self.assertEqual(rc, 5)
+        rr = str(self.tmp)
+        H.run(scaffold.main, ["--name", "eng-badkey", "--mode",
+                              "assessment", "--repo-root", rr])
+        eng = self.tmp / "pentest" / "eng-badkey"
+        (eng / "AUTH.md").write_text(H.auth_text(name="eng-badkey"))
+        (eng / "GATES.md").write_text(H.gates_text(roe))
+        rc, _, err = H.run(S.main, ["--engagement", "eng-badkey",
+                                    "--repo-root", rr, "--action",
+                                    "validate"])
+        self.assertEqual(rc, 3)
         self.assertIn("unknown ROE", err)
 
     def test_denied_class(self):

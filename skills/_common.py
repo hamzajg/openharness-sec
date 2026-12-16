@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "2.0.0"
+SPEC_VERSION = "2.1.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -35,6 +35,29 @@ ACTIONS_CLASSES = [
     "destructive",
 ]
 DEFAULT_DENIED_CLASSES = ["destructive"]  # never implied-allowed
+
+# -------------------------------------- governed impact (§4.9/§5.7) & risk (§6.15)
+SENSITIVITY_LEVELS = ("low", "moderate", "high", "critical")
+SENSITIVITY_WEIGHTS = {"low": 1, "moderate": 2, "high": 3, "critical": 5}
+CLASS_IMPACT = {
+    "passive": 1, "scan": 1, "enum": 2, "exploit": 3,
+    "postex": 4, "exfil-report": 3, "destructive": 5,
+}
+BLAST_TIERS = ("low", "moderate", "high", "critical")
+RISK_LIKELIHOODS = ("low", "moderate", "high")
+RISK_IMPACTS = ("low", "moderate", "high", "critical")
+RISK_STATUSES = ("open", "treating", "accepted", "mitigated", "closed")
+RISK_RESOLVED = ("accepted", "mitigated", "closed")
+RISK_TREATMENTS = ("remediate", "mitigate", "accept", "transfer", "avoid")
+# severity -> rank used for the risk:max-accepted ceiling (§6.15)
+RISK_SEVERITY = ("low", "moderate", "high", "critical")
+# ATT&CK kill-chain tactics (§2.9); the vendored list is the source of truth
+KILLCHAIN_TACTICS = (
+    "reconnaissance", "initial-access", "execution", "persistence",
+    "privilege-escalation", "defense-evasion", "credential-access",
+    "discovery", "lateral-movement", "command-and-control", "exfiltration",
+    "impact",
+)
 
 # ---------------------------------------------------------------- paths
 
@@ -668,13 +691,13 @@ def tool_action_class(tool: str, mapping: dict | None = None) -> str | None:
 ROE_KNOWN_KEYS = {
     "denied_classes", "denied_targets", "denied_actions", "gates",
     "rate_limit", "noise_ceiling", "quiet_hours", "data_handling",
-    "approvers",
+    "approvers", "sensitivity", "blast_radius_ceiling",
 }
 GATE_KNOWN_KEYS = {"id", "requires_human", "applies_to", "per_target"}
 MODE_KNOWN_KEYS = {
     "mode", "phases", "phase_classes", "objectives_required",
     "report_profile", "additional_roe", "library_defaults", "classes",
-    "timebox",
+    "timebox", "killchain",
 }
 LOOP_KNOWN_KEYS = {
     "mode", "phases", "current_phase", "phase_classes", "entry_criteria",
@@ -736,9 +759,24 @@ def validate_roe_dict(roe: dict, where: str) -> dict:
         gid = g.get("id")
         if not gid:
             raise YamlSubsetError(f"{where}: gate missing id")
+        rh = g.get("requires_human", "")
+        if isinstance(rh, list):
+            # dual-control (§5.6): >= 2 distinct named principals.
+            names = [str(x).strip() for x in rh]
+            if len(names) < 2:
+                raise YamlSubsetError(
+                    f"{where}: gate {gid}: dual-control requires_human "
+                    "needs >= 2 names")
+            if len(set(names)) != len(names):
+                raise YamlSubsetError(
+                    f"{where}: gate {gid}: requires_human names must be "
+                    "distinct (dual-control)")
+            req_human = names
+        else:
+            req_human = str(rh)
         norm_gates.append({
             "id": str(gid),
-            "requires_human": str(g.get("requires_human", "")),
+            "requires_human": req_human,
             "applies_to": str(g.get("applies_to", "")),
             "per_target": bool(g.get("per_target", False)),
         })
@@ -762,6 +800,46 @@ def validate_roe_dict(roe: dict, where: str) -> dict:
     if not isinstance(dh, dict):
         raise YamlSubsetError(f"{where}: data_handling must be a map")
     out["data_handling"] = {str(k): str(v) for k, v in dh.items()}
+    # target sensitivity + blast radius (§5.7) — optional, additive
+    sens_raw = roe.get("sensitivity")
+    if sens_raw is not None:
+        if not isinstance(sens_raw, dict):
+            raise YamlSubsetError(f"{where}: sensitivity must be a map")
+        bad = set(sens_raw.keys()) - ({"default"} | set(SENSITIVITY_LEVELS))
+        if bad:
+            raise YamlSubsetError(
+                f"{where}: sensitivity: unknown keys {sorted(bad)}")
+        if "default" not in sens_raw:
+            raise YamlSubsetError(
+                f"{where}: sensitivity requires a 'default' level "
+                "(fail closed: you may not run blind)")
+        default = str(sens_raw.get("default")).strip()
+        if default not in SENSITIVITY_LEVELS:
+            raise YamlSubsetError(
+                f"{where}: sensitivity default '{default}' must be one of "
+                f"{list(SENSITIVITY_LEVELS)}")
+        norm_sens = {"default": default}
+        for lvl in SENSITIVITY_LEVELS:
+            v = sens_raw.get(lvl)
+            if v is None:
+                norm_sens[lvl] = []
+            elif isinstance(v, list):
+                norm_sens[lvl] = [str(x) for x in v]
+            else:
+                norm_sens[lvl] = [str(v)]
+        out["sensitivity"] = norm_sens
+    else:
+        out["sensitivity"] = None
+    ceil = roe.get("blast_radius_ceiling")
+    if ceil is not None:
+        ceil = str(ceil).strip().lower()
+        if ceil not in SENSITIVITY_LEVELS:
+            raise YamlSubsetError(
+                f"{where}: blast_radius_ceiling '{ceil}' must be one of "
+                f"{list(SENSITIVITY_LEVELS)}")
+        out["blast_radius_ceiling"] = ceil
+    else:
+        out["blast_radius_ceiling"] = None
     return out
 
 
@@ -772,6 +850,7 @@ def load_gates_roe(eng_dir: Path) -> dict:
         "denied_classes": [], "denied_targets": [], "denied_actions": [],
         "approvers": [], "gates": [], "rate_limit": {},
         "noise_ceiling": None, "quiet_hours": None, "data_handling": {},
+        "sensitivity": None, "blast_radius_ceiling": None,
         "roe_present": False,
     }
     if not p.exists():
@@ -870,6 +949,23 @@ def load_mode_pack(mode: str) -> dict:
             phase_timebox[ph] = secs
     pack["_timebox"] = phase_timebox
     pack["_objectives_required"] = bool(pack.get("objectives_required", False))
+    # ATT&CK kill-chain profile (§2.9): an ordered list of expected tactics
+    kc_raw = pack.get("killchain")
+    profile = []
+    if kc_raw is not None:
+        if isinstance(kc_raw, str):
+            kc_raw = [kc_raw]
+        if not isinstance(kc_raw, list):
+            raise YamlSubsetError(
+                f"mode pack {mode}: killchain must be a list of tactics")
+        for t in kc_raw:
+            t = str(t)
+            if t not in KILLCHAIN_TACTICS:
+                raise YamlSubsetError(
+                    f"mode pack {mode}: killchain names unknown tactic {t!r}")
+            if t not in profile:
+                profile.append(t)
+    pack["_killchain"] = profile
     return pack
 
 
@@ -903,6 +999,16 @@ def merge_roe(gates_roe: dict, pack: dict | None) -> dict:
                 eff["noise_ceiling"] = pr["noise_ceiling"]
         if pr.get("quiet_hours") and not eff.get("quiet_hours"):
             eff["quiet_hours"] = pr["quiet_hours"]
+        # governed impact (§5.7): a pack may add a sensitivity block; a
+        # tighter ceiling wins (never loosened).
+        if pr.get("sensitivity") and not eff.get("sensitivity"):
+            eff["sensitivity"] = pr["sensitivity"]
+        if pr.get("blast_radius_ceiling"):
+            cur = eff.get("blast_radius_ceiling")
+            if cur is None or \
+                    SENSITIVITY_LEVELS.index(pr["blast_radius_ceiling"]) < \
+                    SENSITIVITY_LEVELS.index(cur):
+                eff["blast_radius_ceiling"] = pr["blast_radius_ceiling"]
     extra_classes = list((pack or {}).get("_classes") or [])
     eff["extra_classes"] = extra_classes
     # GATES.md without a ## ROE section: everything except passive denied
@@ -1031,6 +1137,264 @@ def authorized_principals(eng_dir: Path, auth: dict | None = None,
             roe = {}
     names.update(str(x) for x in (roe or {}).get("approvers") or [])
     return names
+
+
+# -------------------------------------------- governed impact (§4.9/§5.7)
+
+def _entry_matches_target(entry: str, target: str) -> bool:
+    """True if a sensitivity entry (CIDR/glob/FQDN) matches a target."""
+    e = str(entry).strip()
+    t = str(target).strip()
+    if not e or not t:
+        return False
+    ehost = host_of_target(e) if "://" in e else e
+    thost = host_of_target(t) if "://" in t else t
+    import ipaddress
+    try:
+        net = ipaddress.ip_network(ehost, strict=False)
+    except ValueError:
+        net = None
+    if net is not None:
+        try:
+            tnet = ipaddress.ip_network(thost, strict=False)
+        except ValueError:
+            return False
+        return tnet.version == net.version and tnet.subnet_of(net)
+    if is_ip_literal(thost):
+        return False
+    return name_entry_matches(ehost, thost)
+
+
+def target_sensitivity(roe: dict, target: str) -> str | None:
+    """Most-specific sensitivity declaration for a target; else default.
+
+    None when the ROE declares no `sensitivity:` block (legacy).
+    """
+    sens = (roe or {}).get("sensitivity")
+    if not sens:
+        return None
+    best = None  # (specificity, level)
+    for level in SENSITIVITY_LEVELS:
+        for entry in sens.get(level) or []:
+            if _entry_matches_target(entry, target):
+                sp = specificity(str(entry))
+                if best is None or sp > best[0]:
+                    best = (sp, level)
+    if best is not None:
+        return best[1]
+    return str(sens.get("default"))
+
+
+def blast_tier(product: int) -> str:
+    """Map sensitivity_weight x class_impact to a blast tier (§5.7)."""
+    if product <= 1:
+        return "low"
+    if product <= 4:
+        return "moderate"
+    if product <= 12:
+        return "high"
+    return "critical"
+
+
+def blast_rank(tier: str) -> int:
+    return BLAST_TIERS.index(tier) if tier in BLAST_TIERS else -1
+
+
+def _escalate(tier: str) -> str:
+    i = BLAST_TIERS.index(tier) if tier in BLAST_TIERS else 0
+    return BLAST_TIERS[min(i + 1, len(BLAST_TIERS) - 1)]
+
+
+def _is_breadth(target: str) -> bool:
+    """A CIDR/`**` range that spans more than one host (§4.9)."""
+    t = str(target).strip()
+    import ipaddress
+    if "**" in t:
+        return True
+    try:
+        return ipaddress.ip_network(t, strict=False).num_addresses > 1
+    except ValueError:
+        return False
+
+
+def blast_radius(roe: dict, action_class: str, targets: list[str]
+                 ) -> tuple[str | None, dict | None]:
+    """Derive the blast tier for an action (§4.9/§5.7).
+
+    Returns (None, None) when the ROE declares no `sensitivity:` block —
+    legacy engagements carry no blast enforcement and are unchanged.
+    """
+    sens = (roe or {}).get("sensitivity")
+    if not sens:
+        return None, None
+    ci = CLASS_IMPACT.get(action_class, 1)
+    worst = 1
+    for t in targets:
+        lvl = target_sensitivity(roe, t)
+        worst = max(worst, SENSITIVITY_WEIGHTS.get(lvl or "low", 1))
+    tier = blast_tier(worst * ci)
+    breadth = len(targets) > 1 or any(_is_breadth(t) for t in targets)
+    if breadth:
+        tier = _escalate(tier)
+    return tier, {"sensitivity_weight": worst, "class_impact": ci,
+                  "breadth": breadth}
+
+
+def blast_exceeds(roe: dict, tier: str | None) -> bool:
+    """True when a blast tier exceeds the ROE ceiling (§4.9)."""
+    ceil = (roe or {}).get("blast_radius_ceiling")
+    if not ceil or tier is None:
+        return False
+    return blast_rank(tier) > blast_rank(ceil)
+
+
+# ---------------------------------------------- dual-control gates (§5.6)
+
+def gate_required_humans(gate: dict) -> list[str]:
+    """Named principals a gate requires; [] == single 'principal'/any."""
+    rh = gate.get("requires_human", "")
+    if isinstance(rh, list):
+        return [str(x).strip() for x in rh if str(x).strip()]
+    s = str(rh).strip()
+    if not s or s.lower() == "principal":
+        return []
+    return [s]
+
+
+def gate_is_dual(gate: dict) -> bool:
+    return len(gate_required_humans(gate)) >= 2
+
+
+def read_gate_approvers(path: Path) -> list[dict]:
+    """Parse a `.approved` file into a list of approver entries.
+
+    Accepts a legacy single-approver map or an `approvers:` list of maps
+    (dual-control, §5.6). Malformed/unreadable -> [] (fail closed).
+    """
+    try:
+        meta = parse_yaml_subset(path.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return []
+    entries = meta.get("approvers")
+    if isinstance(entries, list):
+        return [e for e in entries if isinstance(e, dict)]
+    return [meta]
+
+
+def gate_is_any_slot(name: str) -> bool:
+    """True for the 'principal' keyword — a wildcard slot, not a name."""
+    return str(name).strip().lower() == "principal"
+
+
+def gate_approvers_ok(gate: dict, approvers: list[str]
+                      ) -> tuple[bool, str]:
+    """Distinct-approver check against a gate's requirement (§5.4/§5.6).
+
+    A single-control gate (a name or 'principal') needs one authorized
+    approver; a dual-control gate (a list of >= 2) needs *every* named
+    principal as a distinct signature plus enough distinct approvers to
+    fill the wildcard ('principal') slots — a partial approval is treated
+    as unapproved.
+    """
+    req = gate_required_humans(gate)
+    distinct = {a for a in approvers if a}
+    if not req:
+        if distinct:
+            return True, "ok"
+        return False, "no authorized approver on disk"
+    named = [r for r in req if not gate_is_any_slot(r)]
+    missing = [r for r in named if r not in distinct]
+    if missing:
+        return False, (f"requires {req}; approved by {sorted(distinct)} "
+                       f"(missing {missing})")
+    if len(req) >= 2:
+        if len(distinct) >= len(req):
+            return True, "ok"
+        return False, (f"dual-control requires {len(req)} distinct "
+                       f"approvers; got {sorted(distinct)}")
+    return True, "ok"
+
+
+def validate_governed_impact(roe: dict, principals: set[str],
+                             where: str) -> None:
+    """Fail-closed preflight for dual-control gate names (§5.6).
+
+    Structural checks (>= 2 names, distinct) live in validate_roe_dict;
+    this validates the named principals, which needs the principal set.
+    The 'principal' keyword is a wildcard slot and is not a name. Raises
+    YamlSubsetError.
+    """
+    for g in roe.get("gates") or []:
+        for name in gate_required_humans(g):
+            if gate_is_any_slot(name):
+                continue
+            if name not in principals:
+                raise YamlSubsetError(
+                    f"{where}: gate {g.get('id')}: requires_human "
+                    f"'{name}' is not an authorized principal")
+
+
+# ---------------------------------------------- ATT&CK kill-chain (§2.9)
+
+_TECH_RE = re.compile(r"T\d{4}(?:\.\d{3})?")
+
+
+def mitre_tactics() -> dict[str, str]:
+    """{technique_id: tactic} from the vendored MITRE list."""
+    out = {}
+    try:
+        data = read_json(data_file("mitre-techniques.json"))
+    except Exception:
+        return out
+    for t in data.get("techniques", []):
+        if t.get("id"):
+            out[str(t["id"])] = str(t.get("tactic", ""))
+    return out
+
+
+def demonstrated_techniques(eng_dir: Path) -> set[str]:
+    """Techniques cited by a reproduced+ finding or a calibration (§2.9)."""
+    out = set()
+    froot = Path(eng_dir) / "findings"
+    if froot.is_dir():
+        for d in sorted(froot.iterdir()):
+            if not d.is_dir() or d.name == "_quarantine":
+                continue
+            if finding_validation_tier(eng_dir, d.name) \
+                    not in ("reproduced", "proven"):
+                continue
+            fmd = d / "finding.md"
+            if fmd.exists():
+                out.update(_TECH_RE.findall(fmd.read_text(encoding="utf-8")))
+    try:
+        dets = load_detections(eng_dir)
+    except YamlSubsetError:
+        dets = []
+    for det in dets:
+        tech = str(det.get("technique") or "").strip()
+        if _TECH_RE.fullmatch(tech):
+            out.add(tech)
+    return out
+
+
+def killchain_coverage(eng_dir: Path, loop: dict | None) -> dict:
+    """Derive ATT&CK kill-chain coverage for a run (§2.9)."""
+    mode = str((loop or {}).get("mode") or "")
+    try:
+        pack = load_mode_pack(mode) if mode else None
+    except YamlSubsetError:
+        pack = None
+    profile = list((pack or {}).get("_killchain") or [])
+    tactic_map = mitre_tactics()
+    demonstrated = demonstrated_techniques(eng_dir)
+    seen = {tactic_map[t] for t in demonstrated if t in tactic_map}
+    covered = [t for t in profile if t in seen]
+    gaps = [t for t in profile if t not in seen]
+    pct = (100 * len(covered) // len(profile)) if profile else 0
+    return {"profile": profile, "has_profile": bool(profile),
+            "demonstrated": sorted(demonstrated),
+            "tactics": sorted(seen), "covered": covered, "gaps": gaps,
+            "pct": pct}
 
 
 # ---------------------------------------------------------------- redaction
@@ -1534,6 +1898,35 @@ def eval_predicate(eng_dir: Path, loop: dict, pred: str,
             return True, "no live credentials"
         return False, "live credential(s): " + ", ".join(
             str(c.get("id")) for c in live)
+    if pred == "risk:none-open":
+        try:
+            opens = open_risks(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"risk register unreadable: {e}"
+        if not opens:
+            return True, "no open risk"
+        return False, "open risk(s): " + ", ".join(
+            f"{r.get('id')}({r.get('status')})" for r in opens)
+    m = re.match(r"^risk:max-accepted=([\w-]+)$", pred)
+    if m:
+        tier = m.group(1)
+        if tier not in RISK_SEVERITY:
+            return False, f"unknown risk severity tier {tier!r}"
+        try:
+            over = accepted_above(eng_dir, tier)
+        except YamlSubsetError as e:
+            return False, f"risk register unreadable: {e}"
+        if not over:
+            return True, f"no accepted risk above {tier}"
+        return False, f"accepted risk above {tier}: " + ", ".join(
+            f"{r.get('id')}({r.get('severity')})" for r in over)
+    m = re.match(r"^killchain:>=(\d+)$", pred)
+    if m:
+        pct = int(m.group(1))
+        cov = killchain_coverage(eng_dir, loop)
+        ok = cov["has_profile"] and cov["pct"] >= pct
+        return ok, (f"kill-chain coverage {cov['pct']}% (need {pct}%, "
+                    f"profile {len(cov['profile'])})")
     return False, f"unknown predicate {pred!r}"
 
 
@@ -1582,8 +1975,12 @@ def coverage_summary(eng_dir: Path, loop: dict) -> dict:
 
 
 def exit_gate_approved(eng_dir: Path, gate: dict) -> bool:
-    """True if .auth/gates/<id>/ has an approval by an authorized
-    principal (mechanics mirror §5.4)."""
+    """True if .auth/gates/<id>/ has the approval the gate demands.
+
+    Mechanics mirror §5.4: a single-control gate needs one authorized
+    approver; a dual-control gate (§5.6) needs every named principal as a
+    distinct signature — partial approval counts as unapproved.
+    """
     gid = str(gate.get("id") or "")
     if not gid:
         return False
@@ -1591,15 +1988,14 @@ def exit_gate_approved(eng_dir: Path, gate: dict) -> bool:
     if not gdir.is_dir():
         return False
     principals = authorized_principals(Path(eng_dir))
+    approvers = []
     for f in sorted(gdir.glob("*.approved")):
-        try:
-            meta = parse_yaml_subset(f.read_text(encoding="utf-8")) or {}
-        except YamlSubsetError:
-            continue
-        approver = str(meta.get("approver", "")).strip()
-        if approver and approver in principals:
-            return True
-    return False
+        for meta in read_gate_approvers(f):
+            approver = str(meta.get("approver", "")).strip()
+            if approver and approver in principals:
+                approvers.append(approver)
+    ok, _ = gate_approvers_ok(gate, approvers)
+    return ok
 
 
 # --------------------------------------------------------------- time-box §2.8
@@ -1975,3 +2371,72 @@ def live_creds(eng_dir: Path) -> list[dict]:
     """Credentials still in the 'live' state; [] when no register."""
     return [c for c in load_creds(eng_dir)
             if str(c.get("state")) == "live"]
+
+
+# --------------------------------------------------- risk register §6.15
+
+def risk_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "risk" / "RISK.manifest"
+
+
+def load_risk(eng_dir: Path) -> list[dict]:
+    """Read the risk register. Missing -> []; tamper raises."""
+    p = risk_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"RISK.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def find_risk(eng_dir: Path, rid: str) -> dict | None:
+    for r in load_risk(eng_dir):
+        if str(r.get("id")) == rid:
+            return r
+    return None
+
+
+def next_risk_id(eng_dir: Path) -> str:
+    mx = 0
+    for r in load_risk(eng_dir):
+        rid = str(r.get("id", ""))
+        if rid.startswith("X-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"X-{mx + 1:03d}"
+
+
+def derived_severity(likelihood: str, impact: str) -> str:
+    """severity = tier(likelihood_weight x impact_weight) (§5.7/§6.15)."""
+    lw = SENSITIVITY_WEIGHTS.get(str(likelihood), 0)
+    iw = SENSITIVITY_WEIGHTS.get(str(impact), 0)
+    return blast_tier(lw * iw)
+
+
+def derived_priority(severity: str) -> str:
+    return {"critical": "P1", "high": "P2", "moderate": "P3"}.get(
+        str(severity), "P4")
+
+
+def risk_severity_rank(severity: str) -> int:
+    s = str(severity)
+    return RISK_SEVERITY.index(s) if s in RISK_SEVERITY else -1
+
+
+def open_risks(eng_dir: Path) -> list[dict]:
+    """Risk lines not yet resolved (not accepted|mitigated|closed)."""
+    return [r for r in load_risk(eng_dir)
+            if str(r.get("status")) not in RISK_RESOLVED]
+
+
+def accepted_above(eng_dir: Path, tier: str) -> list[dict]:
+    """Accepted risks whose severity exceeds `tier` (§6.15 ceiling)."""
+    rank = risk_severity_rank(tier)
+    if rank < 0:
+        return list(load_risk(eng_dir))  # unknown tier -> fail closed
+    return [r for r in load_risk(eng_dir)
+            if str(r.get("status")) == "accepted"
+            and risk_severity_rank(r.get("severity")) > rank]

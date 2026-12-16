@@ -19,15 +19,17 @@ timebox:
   report: 4h
 objectives_required: true
 report_profile: redteam
+killchain: [reconnaissance, initial-access, credential-access, lateral-movement, exfiltration]
 additional_roe:
   denied_actions: [mass scanning, loud enumeration, data destruction]
+  approvers: ["SOC Lead"]
   gates:
     - id: G-RT-1
       requires_human: principal
       applies_to: persistence
       per_target: true
     - id: G-RT-2
-      requires_human: principal
+      requires_human: [principal, "SOC Lead"]
       applies_to: destructive
       per_target: true
 library_defaults: [T-INI-*, T-EXE-*]

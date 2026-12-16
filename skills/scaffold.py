@@ -72,14 +72,15 @@ def main(argv=None) -> int:
     (eng_dir / ".auth" / "gates").mkdir(exist_ok=True)
     (eng_dir / "findings").mkdir(exist_ok=True)
     (eng_dir / "report").mkdir(exist_ok=True)
-    # ledger dirs (§6.9/§6.10) and assurance/custody registers
-    # (§6.12/§6.13/§6.14) — created empty; the fill-on-first-write
+    # ledger dirs (§6.9/§6.10) and assurance/custody/risk registers
+    # (§6.12/§6.13/§6.14/§6.15) — created empty; the fill-on-first-write
     # manifests are not seeded here.
     (eng_dir / "assets").mkdir(exist_ok=True)
     (eng_dir / "changes").mkdir(exist_ok=True)
     (eng_dir / "remediation").mkdir(exist_ok=True)
     (eng_dir / "detections").mkdir(exist_ok=True)
     (eng_dir / "creds").mkdir(exist_ok=True)
+    (eng_dir / "risk").mkdir(exist_ok=True)
     if args.mode == "blueteam":
         (eng_dir / "blue").mkdir(exist_ok=True)
 

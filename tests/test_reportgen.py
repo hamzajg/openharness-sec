@@ -12,6 +12,8 @@ import assets as A
 import changes as CH
 import remediation as REM
 import creds as K
+import risk as RISK
+import scope as S
 
 
 class ReportBase(unittest.TestCase):
@@ -56,6 +58,13 @@ class ReportBase(unittest.TestCase):
         if extra:
             argv += extra
         return H.run(reportgen.main, argv)
+
+    def set_roe(self, roe):
+        (self.eng / "GATES.md").write_text(H.gates_text(roe))
+        rc, _, err = H.run(S.main, ["--engagement", self.name,
+                                    "--repo-root", str(self.tmp),
+                                    "--action", "validate"])
+        self.assertEqual(rc, 0, err)
 
 
 class TestBuild(ReportBase):
@@ -278,6 +287,72 @@ class TestAssuranceSections(ReportBase):
                                             "--repo-root", str(self.tmp)])
         self.assertEqual(rc, 5)
         self.assertIn("calibration", err)
+
+
+class TestGovernedImpactSections(ReportBase):
+    """§7.5 — risk / impact / kill-chain sections derived from disk."""
+
+    def _add_risk(self, likelihood="high", impact="critical"):
+        return H.run(RISK.main, ["--engagement", self.name, "--repo-root",
+                                 str(self.tmp), "--add", "--likelihood",
+                                 likelihood, "--impact", impact,
+                                 "--finding", "F-001-vul-sqli"])
+
+    def test_open_risk_refuses_report(self):
+        self.make_reported_finding()
+        rc, _, err = self._add_risk()
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 5)
+        self.assertIn("open risk", err)
+
+    def test_risk_section_shows_accepted_residual(self):
+        self.make_reported_finding()
+        rc, _, err = self._add_risk()
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.run(RISK.main, ["--engagement", self.name,
+                                       "--repo-root", str(self.tmp),
+                                       "--accept", "X-001", "--by",
+                                       H.PRINCIPAL, "--reason", "low residual"])
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("## Risk and priority", doc)
+        self.assertIn("X-001", doc)
+        self.assertIn("P1", doc)
+        self.assertIn("Residual / accepted risk", doc)
+
+    def test_impact_section_derives_blast(self):
+        self.set_roe("sensitivity:\n  default: moderate\n"
+                     "blast_radius_ceiling: high\n")
+        self.make_reported_finding()
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("## Impact governance", doc)
+        self.assertIn("Declared sensitivity", doc)
+        self.assertIn("Derived blast per authorized decision", doc)
+        # the scan decision's derived blast tier appears in the table
+        self.assertIn("| scan |", doc)
+
+    def test_killchain_section_no_profile(self):
+        self.make_reported_finding()
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("## Kill-chain coverage", doc)
+        self.assertIn("no killchain profile", doc)
+
+    def test_killchain_section_derived_redteam(self):
+        H.make_engagement(self.tmp, name="eng-rtk", mode="redteam")
+        eng = self.tmp / "pentest" / "eng-rtk"
+        H.verified_finding("eng-rtk", self.tmp, fid="F-001-vul-rce")
+        sect = reportgen.killchain_section(eng, "redteam")
+        self.assertIn("initial-access", sect)
+        self.assertIn("covered", sect)
+        self.assertIn("20%", sect)
+        self.assertIn("gap", sect)
 
 
 if __name__ == "__main__":

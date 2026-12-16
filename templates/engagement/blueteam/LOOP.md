@@ -17,10 +17,10 @@ phase_classes:
   close: []
 entry_criteria:
   control-review: [scenarios:passive-present]
-  close: [changes:none-unreverted, assets:resolved, remediation:none-open, credentials:none-live]
+  close: [changes:none-unreverted, assets:resolved, remediation:none-open, credentials:none-live, risk:none-open]
 exit_criteria:
   exploit: [findings:min-tier=reproduced, detections:all-calibrated]
-  report: [findings:proven-replayable]
+  report: [findings:proven-replayable, risk:max-accepted=high]
 exit_gates: []
 timebox:
   control-review: 4h

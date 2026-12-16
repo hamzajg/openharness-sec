@@ -295,13 +295,15 @@ def find_gate(roe: dict, action_class: str) -> dict | None:
 def gate_approved(eng_dir: Path, gate: dict, target: str,
                   action_class: str, tool: str | None,
                   principals: set[str]) -> tuple[bool, str]:
-    approver_req = str(gate.get("requires_human", "")).strip()
-    # 'principal' (or empty) = any authorized principal; otherwise the
-    # named person must themselves be an authorized principal.
-    if approver_req and approver_req.lower() != "principal" \
-            and approver_req not in principals:
-        return False, \
-            f"requires_human '{approver_req}' not an authorized principal"
+    # 'principal' (or empty) = any authorized principal; a named person or
+    # a list of >= 2 names (dual-control, §5.6) must each be authorized.
+    # The 'principal' keyword inside a list is a wildcard slot, not a name.
+    for name in C.gate_required_humans(gate):
+        if C.gate_is_any_slot(name):
+            continue
+        if name not in principals:
+            return False, \
+                f"requires_human '{name}' not an authorized principal"
     gdir = Path(eng_dir) / ".auth" / "gates" / str(gate["id"])
     # per_target: approval file per target; non-per-target: 'any' file
     candidates = []
@@ -315,20 +317,21 @@ def gate_approved(eng_dir: Path, gate: dict, target: str,
     for f in candidates:
         if not f.exists():
             continue
-        try:
-            meta = C.parse_yaml_subset(f.read_text(encoding="utf-8"))
-        except C.YamlSubsetError:
+        entries = C.read_gate_approvers(f)
+        if not entries:
             return False, f"gate approval {f} unparsable"
-        if str(meta.get("request_hash", "")) != want_hash:
-            return False, f"gate approval {f} request_hash mismatch"
-        approver = str(meta.get("approver", "")).strip()
-        # the recorded approver must always be an authorized principal
-        if approver not in principals:
-            return False, f"approver '{approver}' not authorized"
-        if approver_req and approver_req.lower() != "principal" \
-                and approver != approver_req:
-            return False, \
-                f"approver '{approver}' is not requires_human '{approver_req}'"
+        approvers = []
+        for meta in entries:
+            if str(meta.get("request_hash", "")) != want_hash:
+                return False, f"gate approval {f} request_hash mismatch"
+            approver = str(meta.get("approver", "")).strip()
+            # every recorded approver must be an authorized principal
+            if approver not in principals:
+                return False, f"approver '{approver}' not authorized"
+            approvers.append(approver)
+        ok, why = C.gate_approvers_ok(gate, approvers)
+        if not ok:
+            return False, why
         return True, "ok"
     return False, f"missing gate approval for {gate['id']} on {target}"
 
@@ -420,6 +423,17 @@ def cmd_validate(args) -> int:
         expected = C.auth_body_hash(text)
         eprint(f"authorization invalid: {detail}")
         eprint(f"expected signature.body_hash: {expected}")
+        return 3
+    # governed-impact / dual-control preflight (§5.6): a gate's
+    # requires_human names (string, or list of >= 2 for dual-control)
+    # must each be an authorized principal. Fails closed (exit 3).
+    try:
+        roe_v = C.effective_roe(eng_dir, mode, args.repo_root)
+        principals_v = C.authorized_principals(eng_dir, auth, roe_v)
+        C.validate_governed_impact(roe_v, principals_v,
+                                   f"engagement {eng_name}")
+    except C.YamlSubsetError as e:
+        eprint(f"ROE/gate validation failure (fail closed): {e}")
         return 3
     # build scope.json + validated.json
     scope_obj = {
@@ -721,20 +735,43 @@ def cmd_authorize(args) -> int:
             eprint(f"target {t}: {d}")
         return code
 
-    # destructive / gated classes
+    # governed-impact guard (§4.9/§5.7): blast = tier(sensitivity x
+    # class_impact), escalated by breadth. Additive and fail-closed —
+    # with no `sensitivity:` block there is no blast and no change
+    # (legacy engagements). The guard only ever *raises* the gate
+    # requirement; it never grants an action.
     principals = C.authorized_principals(eng_dir, auth, roe)
+    blast, blast_detail = C.blast_radius(roe, action_class, targets)
+    impact_gate = False
+    impact_reason = ""
+    if blast is not None:
+        ceiling = roe.get("blast_radius_ceiling")
+        if ceiling:
+            if C.blast_exceeds(roe, blast):
+                impact_gate = True
+                impact_reason = (f"blast radius {blast} exceeds "
+                                 f"ceiling {ceiling}")
+        elif blast in ("high", "critical"):
+            impact_gate = True
+            impact_reason = f"blast radius {blast} requires a covering gate"
+
+    # destructive / gated classes
+    gated_class = action_class == "destructive" or \
+        action_class in {str(g.get("applies_to", "")).lower()
+                         for g in (roe.get("gates") or [])}
     gate_used = "none"
-    if action_class == "destructive" or \
-            action_class in {str(g.get("applies_to", "")).lower()
-                             for g in (roe.get("gates") or [])}:
+    if gated_class or impact_gate:
         gate = find_gate(roe, action_class)
         if gate is None:
+            reason = impact_reason or f"no gate covers class {action_class}"
             C.append_log(eng_dir, {"action": "authorize",
                                    "result": "refused",
-                                   "reason": "no gate for class",
+                                   "reason": reason,
                                    "exit": 5,
-                                   "action_class": action_class})
-            eprint(f"action class '{action_class}' requires a human gate")
+                                   "action_class": action_class,
+                                   "blast": blast})
+            eprint(f"action class '{action_class}' requires a human gate "
+                   f"({reason})")
             return 5
         if action_class == "destructive" and not gate.get("per_target"):
             C.append_log(eng_dir, {"action": "authorize",
@@ -752,7 +789,8 @@ def cmd_authorize(args) -> int:
                                        "result": "refused",
                                        "reason": f"gate {gate['id']}: {why}",
                                        "exit": 5, "targets": [t],
-                                       "action_class": action_class})
+                                       "action_class": action_class,
+                                       "blast": blast})
                 eprint(f"gate {gate['id']}: {why}")
                 return 5
         gate_used = str(gate["id"])
@@ -763,6 +801,10 @@ def cmd_authorize(args) -> int:
         "tool": args.tool, "gate": gate_used, "egress": egress,
         "validated_ref": val.get("self"),
     }
+    if blast is not None:
+        allowed_rec["blast"] = blast
+        if blast_detail:
+            allowed_rec["blast_factors"] = blast_detail
     if cred_id:
         allowed_rec["cred"] = str(cred_id)
     rec = C.append_log(eng_dir, allowed_rec)
