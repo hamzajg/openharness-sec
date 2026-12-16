@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v2.0.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v2.1.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -10,7 +10,7 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
   `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
   `scenarios.py`, `loop.py`, `assets.py`, `changes.py`,
-  `remediation.py`, `detection.py`, `creds.py`, `serve.py`,
+  `remediation.py`, `detection.py`, `creds.py`, `risk.py`, `serve.py`,
   `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
@@ -42,8 +42,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   incl. `state.json`, findings/ (`repro/` per finding), assets/
   (`ASSETS.manifest`), changes/ (`CHANGES.manifest`), remediation/
   (`REMEDIATION.manifest`), detections/ (`DETECTIONS.manifest`), creds/
-  (`CREDS.manifest`), loot/, report/). `sources/` itself is
-  gitignored.
+  (`CREDS.manifest`), risk/ (`RISK.manifest`), loot/, report/). `sources/`
+  itself is gitignored.
 - `tests/` — offline unittest/pytest suites.
 
 ## Commands
@@ -101,6 +101,22 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   each reusable secret (value never stored, hash only) to an in-scope
   target set; `scope.py authorize --cred K-NNN` refuses (exit 6) any
   reuse outside the binding. Exit predicate `credentials:none-live`.
+- Impact is governed: a ROE `sensitivity:` block (§5.7) + optional
+  `blast_radius_ceiling` feed the governed-impact guard — `authorize`
+  derives a blast tier from target sensitivity × class impact × breadth
+  (multi-target/CIDR escalates) and refuses (exit 5) above the ceiling
+  unless a covering gate is approved. A gate's `requires_human` may be a
+  list of ≥ 2 distinct principals (dual-control, §5.6): approval is two
+  disk signatures with the same request hash, and a partial approval is a
+  refusal (exit 5). Absent the block, behavior is unchanged.
+- Risk is ranked, not asserted: `risk.py` (`risk/RISK.manifest`) anchors
+  each risk to a `verified`+ finding or `attested` change; severity/
+  priority are derived (likelihood×impact) and cannot be hand-set;
+  acceptance requires an authorized principal (no self-acceptance). Exit
+  predicates `risk:none-open`, `risk:max-accepted=<tier>`. ATT&CK
+  kill-chain coverage is derived from the finding/detection ledgers
+  against a mode pack's `killchain:` profile (§2.9); predicate
+  `killchain:>=<pct>` is false with no profile.
 - Findings are directories with lifecycle `draft → verified →
   reported`; retest adds `fixed | re-opened → closed`. `reported` only
   via reportgen.py; retest only via `findings.py --retest`.

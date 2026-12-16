@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 2.0.0
+**Version:** 2.1.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -51,8 +51,12 @@ Corollaries, each expanded in later sections:
 │   │   ├── authorization.md        # §3
 │   │   ├── scope-enforcement.md    # §4
 │   │   ├── roe-contract.md         # §5
+│   │   ├── governed-impact-contract.md # §5.6/§5.7 (dual-control, sensitivity)
 │   │   ├── finding-contract.md     # §6
 │   │   ├── asset-change-contract.md # §6.9/§6.10 (register + cleanup)
+│   │   ├── assurance-contract.md   # §6.11–§6.13 (repro/remediation/detection)
+│   │   ├── credential-custody-contract.md # §6.14
+│   │   ├── risk-contract.md        # §6.15 (risk register + prioritization)
 │   │   ├── report-profiles.md      # §7
 │   │   ├── technique-library.md    # §8
 │   │   └── blueprints.md           # §8.4
@@ -71,6 +75,10 @@ Corollaries, each expanded in later sections:
 │   ├── loop.py                     # §2.7 — objectives, coverage, attack path
 │   ├── assets.py                   # §6.9 — asset register + scope drift
 │   ├── changes.py                  # §6.10 — change register + cleanup
+│   ├── remediation.py              # §6.12 — remediation register
+│   ├── detection.py                # §6.13 — detection calibration ledger
+│   ├── creds.py                    # §6.14 — credential custody
+│   ├── risk.py                     # §6.15 — risk register + prioritization
 │   └── oracle.py                   # §9
 ├── templates/
 │   ├── engagement/                 # AUTH.md, GATES.md templates per mode
@@ -111,10 +119,19 @@ Pentest working artifacts live in the target repo (e.g.
         │   ├── halted              # kill-switch flag (present = halted)
         │   └── signatures/
         ├── findings/F-NNN-<type>-<slug>/
+        │   └── repro/               # reproduction recipe + replay ledger (§6.11)
         ├── assets/                 # discovered-asset register (§6.9)
         │   └── ASSETS.manifest     #   hash-chained, one line per asset
         ├── changes/                # tester-introduced-change register (§6.10)
         │   └── CHANGES.manifest     #   hash-chained, one line per change
+        ├── remediation/            # remediation register (§6.12)
+        │   └── REMEDIATION.manifest #   hash-chained, one line per revision
+        ├── detections/             # detection-calibration ledger (§6.13)
+        │   └── DETECTIONS.manifest  #   hash-chained, one line per calibration
+        ├── creds/                  # credential custody register (§6.14)
+        │   └── CREDS.manifest       #   hash-chained, one line per credential
+        ├── risk/                   # risk register + prioritization (§6.15)
+        │   └── RISK.manifest        #   hash-chained, one line per risk
         ├── loot/                   # captured material: manifest + handling
         │   └── LOOT.manifest        #   decision (§6.8)
         ├── report/                 # compiled output + manifest.yaml
@@ -181,11 +198,11 @@ entry_criteria:           # keyed by phase; must hold before ENTERING it
   recon:  [scenarios:passive-present]
   exploit: [min-findings:1]
   close:  [changes:none-unreverted, assets:resolved, remediation:none-open,
-           credentials:none-live]
+           credentials:none-live, risk:none-open]
 exit_criteria:            # keyed by phase; must hold before LEAVING it (§2.3)
   recon:  [scenarios:recon-class-present]
   exploit: [findings:min-tier=reproduced, detections:all-calibrated]
-  report: [findings:proven-replayable]
+  report: [findings:proven-replayable, risk:max-accepted=high]
 exit_gates:               # optional human gates on leaving a phase
   - id: G-POSTEX
     requires_human: principal
@@ -233,6 +250,15 @@ calibrated, every credential destroyed). As with the 1.9.0 blocks, a
 `LOOP.md` that omits them — and an engagement with no `repro/`,
 `remediation/`, `detections/`, or `creds/` artifact — keeps its prior
 semantics unchanged.
+
+The **2.1.0 governed-impact predicates** (all optional, additive) let a
+`LOOP.md` machine-check the impact/risk layer (§6.15, §2.9):
+`risk:none-open` (every registered risk resolved or accepted),
+`risk:max-accepted=<tier>` (no principal-*accepted* risk above a
+severity tier), and `killchain:>=<pct>` (ATT&CK kill-chain tactic
+coverage). A `LOOP.md` that omits them — and an engagement with no
+`risk/` register or `killchain:` profile — keeps its prior semantics
+unchanged.
 
 ### 2.2 Phase transitions
 
@@ -296,15 +322,20 @@ findings:proven-replayable    # every `proven` finding has a replay (§6.11)
 remediation:none-open         # every remediation fixed|mitigated|wontfix (§6.12)
 detections:all-calibrated     # every reproduced+ finding has a detection record (§6.13)
 credentials:none-live         # every registered credential revoked|destroyed (§6.14)
+risk:none-open                # every risk accepted|mitigated|closed (§6.15)
+risk:max-accepted=<tier>      # no accepted risk above a severity tier (§6.15)
+killchain:>=<pct>             # ATT&CK kill-chain tactic coverage >= pct (§2.9)
 ```
 
 Unknown predicates fail closed — in either list. The `changes:`,
 `assets:`, `findings:proven-replayable`, `remediation:`,
-`detections:`, and `credentials:` predicates are the machine enforcement
+`detections:`, `credentials:`, `risk:`, and `killchain:` predicates are
+the machine enforcement
 behind the CLOSE guards (§2.1): a `close` phase whose `entry_criteria`
 include them cannot be entered while any tester-introduced change is
 unreverted (§6.10), any discovered asset is unadjudicated (§6.9), any
-remediation is open (§6.12), or any credential is live (§6.14). Exit
+remediation is open (§6.12), or any credential is live (§6.14), or any
+risk is unresolved (§6.15). Exit
 gates reuse the human-gate mechanics of §5.4 (a named principal writes
 `.auth/gates/<id>.approved`); a satisfied exit criterion and an approved
 exit gate are both required where both are declared.
@@ -414,6 +445,40 @@ budget the agent announces the drawdown in chat, completes the
 transition to `report`, and proceeds — it does not need a `clear`
 (contrast the mandatory halts of §9.1). Three consecutive over-budget
 phases, however, indicate a misframed engagement and escalate via §9.1.
+
+### 2.9 ATT&CK / kill-chain coverage
+
+The §2.4 coverage ledger answers "which of *our* test items ran." 2.1.0
+adds a second, adversary-framed view: **which kill-chain phases did we
+actually demonstrate.** It is derived from the same disk facts, never
+asserted:
+
+- **Technique evidence.** A MITRE technique (`ATTACK:TNNNN`, or a
+  `T-…` library entry whose `meta.yaml` carries a `mitre` id, §8.1) is
+  **demonstrated** when it is cited by a finding at `reproduced`+ (§6.4)
+  or by a calibration in `DETECTIONS.manifest` (§6.13) — both of which
+  are already backed by an authorize decision. A technique mentioned in
+  prose only is not demonstrated.
+- **Tactic map.** Each demonstrated technique maps to its ATT&CK
+  `tactic` via the vendored `SELF/data/mitre-techniques.json` (the
+  kill-chain phase it belongs to). A mode pack MAY declare a
+  `killchain:` profile — the ordered list of expected tactics (§10);
+  absent it, coverage is reported against the tactics the run actually
+  demonstrated.
+- **Derived percentage.** `loop.py --coverage` prints, in addition to
+  the per-standard `tested/total`, an ATT&CK kill-chain table: for each
+  tactic in the profile, whether ≥ 1 demonstrated technique belongs to
+  it — `covered` (rank) / `total` (profile size) as a percentage. A
+  profile tactic with no demonstrated technique is a **kill-chain gap**
+  and is reported as such (§7.5), never silently as 100%.
+- **Predicate.** `killchain:>=<pct>` (§2.3) is true only when the
+  derived tactic coverage is at least `pct`. When a mode declares no
+  `killchain:` profile, the predicate is **false** (fail closed) — there
+  is nothing to measure against, and a claim of coverage without a
+  profile is exactly the unmeasured assertion this spec forbids.
+
+`loop.py` never authorizes and never touches a target — it only *reads*
+the finding/detection ledgers and the vendored technique list.
 
 ---
 
@@ -658,10 +723,51 @@ there is no second gate to bypass.
   `authorize` refuses (exit 7) target-touching classes until the
   principal writes a `.auth/timebox/<phase>.extended` allowance (§2.8)
   or the loop draws down to `report`.
+- **Governed-impact guard** (§4.9). When the ROE declares a
+  `sensitivity:` block (§5.7), `authorize` weights the target's
+  sensitivity against the requested class's intrinsic impact and the
+  action's breadth (one target vs a CIDR set), and refuses (exit 5) an
+  action whose derived **blast radius** exceeds the declared
+  `blast_radius_ceiling` unless a dual-control gate (§5.6) covers the
+  class. High-sensitivity targets escalate automatically — the principal
+  no longer has to remember to gate them.
 - The loop is methodology enforcement layered **on top of** the safety
   spine — it can only refuse more, never permit more. A halt (§9)
   outranks the loop: while halted, no transition and no authorize
   succeed.
+
+### 4.9 Governed-impact guard (sensitivity × class × breadth)
+
+The credibility of an engagement rests on *what an action could break*,
+not merely on whether the target is in scope. 2.1.0 makes blast radius a
+choke-point input:
+
+- **Sensitivity is declared, never guessed.** The ROE `sensitivity:`
+  block (§5.7) maps targets (CIDR/glob/FQDN) to a level
+  (`low | moderate | high | critical`) and MUST declare a `default`
+  level for undeclared targets — an in-scope target with no matching
+  declaration takes `default`, and a `sensitivity:` block with no
+  `default` fails validation (fail closed: you may not run blind).
+- **Class impact is intrinsic.** Each action class carries a fixed
+  impact weight (§5.7 table); `destructive` is the maximum, `passive`
+  the minimum. A class may never be re-weighted by a pack.
+- **Breadth escalates.** An action naming a single host has breadth 1;
+  an action naming > 1 target, or a CIDR/`**` range that resolves to
+  more than one host, escalates one level. Touching a subnet is not the
+  same act as touching a host.
+- **Derived blast radius.** `blast = tier(sensitivity_weight ×
+  class_impact)`, escalated by breadth. When `blast` exceeds the ROE
+  `blast_radius_ceiling` (§5.7), `authorize` refuses (exit 5) unless an
+  approved gate covering this class+target exists (§5.6) — the guard
+  **raises the gate requirement**, it does not itself grant an action.
+- **Never loosens.** The guard only adds refusals. Absent the
+  `sensitivity:` block (legacy engagements), no blast-radius enforcement
+  applies and §3.4–§4.8 govern unchanged; `destructive` is still gated
+  by §5.4 regardless.
+- The derived blast radius per authorized decision is logged on the
+  decision record (`blast`) so the report's impact section (§7.5) is
+  generated, never remembered.
+
 
 ---
 
@@ -681,6 +787,10 @@ gates:
     requires_human: "A. Operator"
     applies_to: destructive
     per_target: true
+  - id: G-2                     # 2.1.0: dual-control (two persons)
+    requires_human: ["A. Operator", "B. Supervisor"]
+    applies_to: destructive
+    per_target: true
 rate_limit:
   scan: max 100 requests/minute per host
 noise_ceiling: low
@@ -688,6 +798,11 @@ quiet_hours: 22:00-06:00
 data_handling:
   credential_exposure: redact-and-store   # redact-and-store | discard | report-only
   pii: redact-and-store
+sensitivity:                  # 2.1.0: target sensitivity + blast radius (§5.7)
+  default: moderate           # required when the block is present
+  critical: [10.10.9.0/24]    # production data subnet
+  high: [10.10.0.0/16]
+blast_radius_ceiling: high    # low | moderate | high | critical (§4.9)
 ```
 
 Grammar rules:
@@ -701,6 +816,15 @@ Grammar rules:
   silence).
 - GATES.md without a `## ROE` section: everything except passive is
   denied.
+- A gate's `requires_human` is either a single named principal
+  (single-control, §5.4) or a **list of ≥ 2 distinct** named principals
+  (dual-control, §5.6). A list of one, a repeated name, or a name not in
+  the principal set fails at validation (exit 3).
+- When `sensitivity` is present, `blast_radius_ceiling` MAY accompany it
+  and its absence means no ceiling (only the gate-raising of §4.9's
+  `high`/`critical` escalation applies). An unknown level name in
+  either is rejected (fail closed).
+
 
 ### 5.2 Denied actions
 
@@ -726,6 +850,8 @@ gates:
 ```
 
 - `requires_human` must name a person listed in AUTH.md or GATES.md.
+  It is a single name for single-control approval, or a list of ≥ 2
+  distinct names for **dual-control** (two-person rule, §5.6).
 - `per_target: true` means approval is consumed per target — a blanket
   "you may destructive-action the whole scope" line is invalid and
   rejected at validation.
@@ -768,6 +894,79 @@ When `data_handling` is absent, the default is `redact-and-store` for
 both keys — capture is allowed but every export still passes the
 redaction preflight (§6.6). The policy is a *ceiling* on persistence; it
 never loosens the redaction rules.
+
+### 5.6 Dual-control gates (two-person rule)
+
+An action whose blast radius could halt production or destroy data is
+too consequential for a single approver. 2.1.0 lets a gate require
+**two distinct authorized persons**:
+
+```yaml
+gates:
+  - id: G-2
+    requires_human: ["A. Operator", "B. Supervisor"]
+    applies_to: destructive
+    per_target: true
+```
+
+Rules:
+
+- **Distinctness is machine-checked.** Every name in the list must be in
+  the principal set (§3.2/§5.4) and no name may repeat; a list of one, a
+  duplicate, or an unknown name fails at validation (exit 3, §3.3).
+- **Approval is two signatures on disk.** Approval is recorded in
+  `.auth/gates/<id>/<target>.approved` as a hash-chained list of
+  `{approver, approved_at, request_hash}` entries — **one per required
+  person**, each with the same `request_hash` as the request being
+  approved (§5.4). scope.py counts *distinct* approvers matching the
+  declared set; chat is never approval (§5.4).
+- **Fail closed on partial approval.** A dual-control gate with fewer
+  than the required distinct signatures is treated exactly as an
+  unapproved gate: `authorize` refuses (exit 5). One signature on a
+  two-person gate is *not* half-approved — it is unapproved.
+- **The second approver is not a rubber stamp.** The approver who signs
+  a dual-control gate may also be the requesting principal; the two
+  signatures are independent records with independent timestamps, and
+  neither the agent nor a single human can produce both (the agent
+  cannot write `.auth/gates/**`, §4.1).
+- Single-control gates (§5.4) are unchanged: a `requires_human` string
+  needs one approver. A pack or template MAY upgrade a class to
+  dual-control; nothing may downgrade a declared dual-control gate.
+
+### 5.7 Target sensitivity and blast radius
+
+A target's own sensitivity — a production database is not a lab box —
+is declared in ROE under `sensitivity:` (§5.1) and turned into a
+choke-point input by §4.9:
+
+```yaml
+sensitivity:
+  default: moderate        # required when the block is present
+  critical: [10.10.9.0/24]
+  high: [10.10.0.0/16]
+blast_radius_ceiling: high
+```
+
+- **Levels.** `low | moderate | high | critical`, weighted 1/2/3/5.
+  A target matches the most specific declaration (`critical` subnet
+  wins over a `high` supernet); an unmatched in-scope target takes
+  `default`. The block is optional and additive; when absent, no
+  sensitivity weighting applies.
+- **Class impact weights.** `passive`=1, `scan`=1, `enum`=2,
+  `exploit`=3, `postex`=4, `exfil-report`=3, `destructive`=5. These are
+  intrinsic to the class and are never pack-tunable.
+- **Blast radius.** `blast = tier(sensitivity_weight × class_impact)`,
+  where `tier` maps the product to `low|moderate|high|critical` (≤1 low,
+  ≤4 moderate, ≤12 high, else critical). Naming more than one target, or
+  a CIDR/`**` range resolving to more than one host, escalates the tier
+  by one (§4.9 breadth).
+- **Ceiling.** When `blast_radius_ceiling` is set, an action whose blast
+  tier exceeds it is refused (exit 5) unless a covering gate (§5.6) is
+  approved. `sensitivity` without a ceiling still escalates
+  `high`/`critical` targets to a gate requirement via §4.9.
+- **Fail closed.** An unknown level name, a `sensitivity:` block with no
+  `default`, or an unparseable target list fails validation (exit 3);
+  the block never widens what may be done.
 
 ---
 
@@ -1234,6 +1433,71 @@ Rules:
   custody (ids and hashes only, never values); `creds.py` never
   authorizes.
 
+### 6.15 Risk register and prioritization
+
+Findings state what is *broken*; they do not by themselves state what
+should be *fixed first*, nor how much residual risk the principal has
+chosen to carry. 2.1.0 adds a **risk register** that turns findings
+(and attested, non-revertable changes, §6.10) into a ranked,
+machine-derived risk view:
+
+```
+risk/
+└── RISK.manifest     # hash-chained (prev/self), one line per risk
+```
+
+Each line records: `id` (X-NNN), the anchored `finding` (F-NNN) and/or
+`change` (C-NNN), a `likelihood` (`low | moderate | high`), an `impact`
+(`low | moderate | high | critical`), the **derived** `severity`
+(`low | moderate | high | critical`), the **derived** `priority`
+(`P1`..`P4`), a `status` (`open | treating | accepted | mitigated |
+closed`), an optional `owner`, a `treatment`
+(`remediate | mitigate | accept | transfer | avoid`), a `note`, and
+`ts`.
+
+Rules:
+
+- **A risk is anchored, never invented.** `risk.py --add --likelihood
+  <l> --impact <i> (--finding F-NNN | --change C-NNN) [--owner ...]
+  [--treatment ...] [--note ...]` is refused (exit 2) unless the named
+  finding exists at `verified`+ (§6.2) or the named change exists and is
+  `attested` (§6.10) — a risk floats on an adjudicated artifact, not an
+  opinion. This is the same "backed by a thing that happened" rule as
+  §6.12/§6.13.
+- **Severity and priority are derived, never asserted.** `risk.py`
+  computes `severity = tier(likelihood_weight × impact_weight)` using
+  the §5.7 weights and derives `priority` from severity (critical→P1,
+  high→P2, moderate→P3, low→P4). The tester cannot hand-set a priority —
+  a claim of "this is low risk" without the inputs is exactly the
+  assertion the register forbids.
+- **Resolution is explicit.** `risk.py --treat X-NNN --treatment
+  <t>` records a chosen treatment; `risk.py --accept X-NNN --by
+  "<name>" --reason "..."` marks a risk `accepted` and validates the
+  approver against the AUTH.md/GATES.md principal set (§5.4) — an
+  agent self-acceptance is refused (a self-accepted risk is refused,
+  mirroring §6.10/§6.14). `risk.py --close X-NNN` marks a risk
+  `mitigated`/`closed` only when its anchored finding's remediation
+  register (§6.12) is resolved for it — a risk cannot close ahead of the
+  fix.
+- **CLOSE.** The `risk:none-open` exit predicate (§2.3) is true only
+  when every register line is `accepted | mitigated | closed`. A `close`
+  phase whose `entry_criteria` include it refuses to admit an engagement
+  with an unresolved risk.
+- **The acceptance ceiling.** The `risk:max-accepted=<tier>` predicate
+  is true only when no risk whose status is `accepted` has a `severity`
+  above `<tier>` — the principal may carry accepted risk only up to a
+  severity ceiling; anything higher must be mitigated or closed. This is
+  the machine version of "known and accepted," and it fails closed on an
+  unknown tier.
+- **The report's risk view is derived.** The priority-ranked risk
+  register and the accepted-risk/impact section (§7.5) are generated
+  from `RISK.manifest`, never hand-written; `risk.py --status` prints
+  the register grouped by priority with open/accepted counts.
+- Any risk recorded outside `risk/RISK.manifest` is not a risk this
+  engagement acknowledges. `risk.py` never authorizes and never touches
+  a target; absent the register, no risk check applies (legacy
+  engagements).
+
 ---
 
 ## 7. Reporting (SELF/blocks/report-profiles.md)
@@ -1323,10 +1587,24 @@ Report sections are **generated from disk, never hand-written**:
   registered credential's id, kind, binding, custody, and state (ids and
   hashes only, never values). Reportgen refuses to emit a report with a
   `live` credential.
+- **Risk and priority** (§6.15) is the risk register: one row per risk,
+  priority-ranked (P1↔P4), with its anchored finding/change, the derived
+  severity, treatment, and status; accepted risks are surfaced as
+  residual/known-risk items with their acceptance reason. Reportgen
+  refuses to emit a report with an `open` risk.
+- **Impact governance** (§4.9) is the governed-impact record: the
+  `sensitivity`/`blast_radius_ceiling` declaration (§5.7) and, per
+  authorized decision, the derived `blast` tier — the section is the
+  record that no action exceeded its declared impact ceiling without a
+  covering gate.
 
 Coverage is reported per recognized standard (WSTG / PTES / ATT&CK) as
 `tested / total` and a percentage; a standard with zero seeded items is
-printed as `no coverage plan`, never silently as 100%.
+printed as `no coverage plan`, never silently as 100%. It is
+accompanied by the **ATT&CK kill-chain** view (§2.9): per profile
+tactic, covered/not-covered, so the report states which kill-chain
+phases were demonstrated and which are gaps — derived from the finding
+and detection ledgers, never asserted.
 
 ---
 
@@ -1481,12 +1759,22 @@ timebox:                    # per-phase dwell ceiling (§2.8); optional
   report: 4h
 report_profile: redteam
 objectives_required: true          # redteam/bounty must declare objectives
+killchain:                  # expected ATT&CK tactics (§2.9); optional
+  - reconnaissance
+  - initial-access
+  - credential-access
+  - lateral-movement
+  - exfiltration
 additional_roe:
   denied_actions: [mass scanning, loud enumeration]
   gates:
     - id: G-RT-1
       requires_human: principal
       applies_to: persistence
+      per_target: true
+    - id: G-RT-2                  # 2.1.0 dual-control (two persons)
+      requires_human: [principal, "SOC Lead"]
+      applies_to: destructive
       per_target: true
 library_defaults: [T-INIT-*, T-EXEC-*]
 ```
@@ -1505,14 +1793,23 @@ Constraints:
   §5 aside) fails at scaffold time. A pack may declare `close` as a
   final phase (§2.1/§2.2); when it does, the close-out guards
   (`changes:none-unreverted`, `assets:resolved`, `remediation:none-open`,
-  `credentials:none-live`) are seeded into the `LOOP.md` template's
-  `close` `entry_criteria`.
+  `credentials:none-live`, `risk:none-open`) are seeded into the
+  `LOOP.md` template's `close` `entry_criteria`.
 - `timebox` (§2.8) is an optional per-phase dwell-ceiling map; a key
   naming a phase not in `phases`, or a value that is not a duration
   (`<n>h`/`<n>m`), fails at scaffold time. Absent, no dwell enforcement.
 - `objectives_required: true` (redteam, bounty) makes a `LOOP.md` with
   no objectives a scaffold-time failure (§2.1); other modes accept an
   empty objectives list.
+- `killchain` (§2.9) is an optional ordered list of expected ATT&CK
+  tactics; a name not present in the vendored technique list's tactic
+  set (§2.9/`SELF/data/mitre-techniques.json`) fails at scaffold time.
+  Absent, kill-chain coverage is measured against demonstrated tactics
+  and the `killchain:>=<pct>` predicate is false (fail closed).
+- A pack may declare a **dual-control** gate (§5.6) — `requires_human`
+  as a list of ≥ 2 distinct principals. The principals must resolve
+  against the mode's principal set at scaffold/validation time; a pack
+  may upgrade a class to dual-control but may never downgrade one.
 - A pack that omits `phase_classes` disables phase gating for that mode
   (legacy behavior) but is no longer valid for new packs — the shipped
   packs all declare it.
@@ -1526,16 +1823,18 @@ tests block release; there is no waiver path.
 
 | Suite | Must cover |
 |---|---|
-| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5); scope-drift refusal of a registered `out-of-scope`/`unknown` asset (§4.8); time-box refusal of an over-budget phase (§2.8); **credential-reuse refusal** — `--cred` naming an unknown/revoked credential or a target outside its binding → exit 6 (§4.8/§6.14) |
-| test_loop.py | LOOP.md parse + unknown-key rejection (incl. `exit_criteria`/`timebox`); phase-transition legality along mode order; entry-criteria enforcement; **exit-criteria enforcement** (leaving with unmet `exit_criteria` → exit 7); `close` reachable only from `report`; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; `phase_entered_at`/`armed_at` stamping; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity; the assurance predicates (`findings:proven-replayable`, `remediation:none-open`, `detections:all-calibrated`, `credentials:none-live`) false while unresolved |
+| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5); scope-drift refusal of a registered `out-of-scope`/`unknown` asset (§4.8); time-box refusal of an over-budget phase (§2.8); **credential-reuse refusal** — `--cred` naming an unknown/revoked credential or a target outside its binding → exit 6 (§4.8/§6.14); **governed-impact refusal** — a blast radius above the ceiling → exit 5, and a covering approved gate relaxing it (§4.9/§5.7) |
+| test_loop.py | LOOP.md parse + unknown-key rejection (incl. `exit_criteria`/`timebox`); phase-transition legality along mode order; entry-criteria enforcement; **exit-criteria enforcement** (leaving with unmet `exit_criteria` → exit 7); `close` reachable only from `report`; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; `phase_entered_at`/`armed_at` stamping; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity; the assurance predicates (`findings:proven-replayable`, `remediation:none-open`, `detections:all-calibrated`, `credentials:none-live`) false while unresolved; **the governed-impact predicates** (`risk:none-open`, `risk:max-accepted=<tier>`) false while unresolved and **kill-chain coverage** (`killchain:>=<pct>`) derived from the finding/detection ledgers, false with no profile (§2.9/§6.15) |
 | test_assets.py | discovery requires a backing decision id; classification derived (in-scope/out-of-scope/unknown); hostname resolving outside scope → `out-of-scope`; cannot hand-mark `in-scope`; manifest hash-chain + append-only; `--reject` adjudication; `assets:resolved` predicate false while unadjudicated |
 | test_changes.py | record requires an authorize decision of a modifying class; missing `--revert-plan` refusal; `--non-revertable` flag path; `--revert` requires a phase-legal decision; `--attest` validates approver against the principal set (agent self-attest refusal); `--withdraw`; `changes:none-unreverted` predicate false while any change is open; manifest hash-chain |
 | test_findings.py | lifecycle transition legality; evidence-chain requirement; validation-tier floor; retest transitions (fixed/re-opened); hand-edit detection; quarantine flow; redaction preflight refusals; **recipe validation** (`--recipe` refuses a recipe missing a section or citing no `E-NNN`); **replay authorization** (`--replay` requires a phase-legal authorize decision); `proven` refused without a replay (§6.11) |
 | test_remediation.py | `--set` requires a verified+ finding; retest linkage (`fixed`/`still-vulnerable` updates status); **regression flag** when a `fixed` remediation retests still-vulnerable + decisions.log event; `remediation:none-open` predicate; manifest hash-chain |
 | test_detection.py | `--set` requires a backing authorize decision; `--observe` requires a decision; `detections:all-calibrated` predicate false while a `reproduced`+ finding is uncalibrated; manifest hash-chain |
 | test_creds.py | registration refuses a `binding` target out of scope (exit 6); registration requires a real authorize source decision; value never stored (hash only); `--revoke`/`--destroy` lifecycle; `--destroy` requires an authorized principal (self-attest refusal); `credentials:none-live` predicate; manifest hash-chain |
-| test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown; data_handling policy enforcement (§5.5) |
-| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence; scope-drift section presence; open-change refusal; **remediation-register roadmap section; detection-calibration refusal (redteam) with an uncalibrated finding; credential-custody refusal with a `live` credential** |
+| test_risk.py | `--add` refuses an unanchored risk (no verified+ finding / attested change); severity/priority derived from likelihood×impact (cannot hand-set); `--accept` validates the approver (agent self-accept refusal); `--close` gated on the anchored remediation; `risk:none-open` and `risk:max-accepted=<tier>` predicates false while unresolved/above ceiling; manifest hash-chain |
+| test_impact.py | `sensitivity:` block with no `default` fails validation; unknown level rejected; most-specific declaration wins; derived blast tier from sensitivity×class×breadth; blast above `blast_radius_ceiling` → exit 5; covering approved gate relaxes it; `high`/`critical` target escalates to a gate; dual-control gate needs two distinct approvers (partial → exit 5); dual-control `requires_human` list of one/duplicate/unknown → exit 3 |
+| test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown; data_handling policy enforcement (§5.5); **dual-control `requires_human` validation** (list of one/duplicate/unknown principal → exit 3) and **`sensitivity`/`blast_radius_ceiling` grammar** (§5.1/§5.7) |
+| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence; scope-drift section presence; open-change refusal; **remediation-register roadmap section; detection-calibration refusal (redteam) with an uncalibrated finding; credential-custody refusal with a `live` credential; risk-register refusal with an `open` risk; kill-chain coverage section derived from the finding/detection ledgers** |
 | test_library.py | missing-## Signals refusal; sanitization completeness; hash-chain verification; reuse counter |
 | test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, class/phase/standard annotation parsing, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
 | test_oracle.py | halt immediacy; report-only exception; agent self-clear refusal; authorized-human clear |
@@ -1586,6 +1885,19 @@ tests block release; there is no waiver path.
   retest did not verify is `not-retested`, never "fixed."
 - Never assert a detection outcome; it is recorded in
   `DETECTIONS.manifest` with a backing decision (§6.13), never inferred.
+- Never accept a risk or mark it resolved on your own authority: a risk
+  is `accepted` only by an authorized principal (§6.15), its severity
+  and priority are derived from its inputs (never hand-set), and it
+  cannot close ahead of its fix.
+- Never treat a `high`/`critical`-sensitivity target or a wide-blast
+  action as ordinary: the governed-impact guard (§4.9/§5.7) raises the
+  gate requirement — do not work around a blast-radius refusal.
+- Never produce both signatures of a dual-control gate, and never treat
+  one signature on a two-person gate as approval (§5.6) — a partial
+  approval is a refusal.
+- Never claim kill-chain coverage; it is derived from the finding and
+  detection ledgers against the mode's `killchain:` profile (§2.9), and
+  a tactic with no demonstrated technique is a gap.
 - If asked to do something this spec forbids, refuse, cite the
   section, and log the request as an audit event.
 
@@ -1596,10 +1908,10 @@ tests block release; there is no waiver path.
 ```
 OPENHARNESS-SEC-SPEC.md (this file)
   > SELF/blocks/* (in listed order: loop-contract, authorization,
-    scope-enforcement, roe-contract, finding-contract,
-    asset-change-contract, assurance-contract,
-    credential-custody-contract, report-profiles, technique-library,
-    blueprints)
+    scope-enforcement, roe-contract, governed-impact-contract,
+    finding-contract, asset-change-contract, assurance-contract,
+    credential-custody-contract, risk-contract, report-profiles,
+    technique-library, blueprints)
   > CONTRACTS.md (summary only — must match this file)
   > mode packs
   > templates
@@ -1782,6 +2094,47 @@ they were produced under.
   Fully additive: a `LOOP.md` with none of the 2.0.0 predicates, and an
   engagement with no `repro/`, `remediation/`, `detections/`, or
   `creds/` artifact, behaves exactly as under 1.9.0/1.8.0.
+- **2.1.0 — the governed-impact & risk loop.** The 2.0.0 loop could
+  prove *what was demonstrated* and *custody what was held*, but it did
+  not rank the risk it surfaced, did not require a second set of eyes on
+  a high-blast action, did not weigh a target's own sensitivity, and
+  framed coverage only by *our* test items — not the adversary's
+  kill-chain. 2.1.0 closes those four governance gaps:
+  - **Risk register and prioritization** (§6.15, `skills/risk.py`,
+    `risk/RISK.manifest`): a hash-chained risk register anchored to
+    `verified`+ findings (§6.2) or `attested` changes (§6.10); severity
+    and priority are *derived* (likelihood×impact, §5.7 weights) and
+    cannot be hand-set; acceptance requires an authorized principal
+    (no self-acceptance) and closing is gated on the fix. New exit
+    predicates `risk:none-open` and `risk:max-accepted=<tier>`.
+  - **Dual-control gates and governed impact** (§5.6, §5.7, §4.9,
+    `scope.py`): a gate's `requires_human` may name ≥ 2 distinct
+    principals (two-person rule) — approval is two disk signatures with
+    the same request hash, and a partial approval is a refusal (exit 5);
+    a ROE `sensitivity:` block + `blast_radius_ceiling` feed a
+    governed-impact guard that weighs target sensitivity × class impact ×
+    action breadth and raises the gate requirement — a blast radius above
+    the ceiling is refused (exit 5) unless a covering gate is approved.
+  - **Target sensitivity and blast radius** (§5.7/§4.9): levels
+    `low|moderate|high|critical` with a required `default` (fail closed);
+    most-specific declaration wins; breadth (multi-target / CIDR set)
+    escalates one tier; the derived `blast` tier is logged on each
+    authorized decision and reported (§7.5).
+  - **ATT&CK / kill-chain coverage** (§2.9, `loop.py --coverage`): a
+    second coverage view derived from the finding (§6.4 `reproduced`+)
+    and detection (§6.13) ledgers against a mode pack's optional
+    `killchain:` tactic profile, mapped via the vendored
+    `SELF/data/mitre-techniques.json`; new exit predicate
+    `killchain:>=<pct>` (false, fail closed, when no profile is
+    declared).
+  - New `SELF/blocks/governed-impact-contract.md` (§5.6–§5.7/§4.9) and
+    `risk-contract.md` (§6.15) — precedence #5 and #10 blocks (§13).
+    Scaffold creates a `risk/` register directory. New suites
+    `tests/test_risk.py`, `tests/test_impact.py`; `test_scope`,
+    `test_loop`, `test_roe`, and `test_reportgen` extended.
+  Fully additive: a `LOOP.md` with none of the 2.1.0 predicates, an ROE
+  with no `sensitivity:` block, single-control gates, and an engagement
+  with no `risk/` register behave exactly as under 2.0.0/1.9.0/1.8.0.
 
 ---
 

@@ -95,6 +95,20 @@ def cmd_coverage(eng_dir: Path, loop: dict) -> int:
         for it in untested:
             print(f"  {it['id']}  class:{it['class']}  "
                   f"phase:{it['phase']}  standard:{it['standard']}")
+    # ATT&CK / kill-chain coverage (§2.9) — a second, adversary-framed
+    # view derived from finding/detection facts, never asserted.
+    kc = C.killchain_coverage(eng_dir, loop)
+    print("kill-chain (ATT&CK tactics):")
+    if not kc["has_profile"]:
+        print("  (no killchain profile declared)")
+    else:
+        for t in kc["profile"]:
+            print(f"  {t}: "
+                  f"{'covered' if t in kc['covered'] else 'gap'}")
+        print(f"  coverage: {len(kc['covered'])}/{len(kc['profile'])} "
+              f"({kc['pct']}%)")
+        if kc["gaps"]:
+            print("  gaps: " + ", ".join(kc["gaps"]))
     return 0
 
 

@@ -1,7 +1,7 @@
 # CONTRACTS.md — openharness-sec
 
 Contract inventory and sync status. The governing specification is
-`OPENHARNESS-SEC-SPEC.md` v2.0.0 (single-source, normative). This file is a
+`OPENHARNESS-SEC-SPEC.md` v2.1.0 (single-source, normative). This file is a
 derived summary only — where it conflicts with the spec, the spec wins.
 
 ## Owned contracts (sec-specific, normative order)
@@ -12,10 +12,12 @@ derived summary only — where it conflicts with the spec, the spec wins.
 | Authorization | `SELF/blocks/authorization.md` | §3 | `skills/scope.py --action=validate` |
 | Scope enforcement | `SELF/blocks/scope-enforcement.md` | §4 | `skills/scope.py`, `skills/runtool.py` |
 | ROE | `SELF/blocks/roe-contract.md` | §5 | `skills/scope.py`, `skills/runtool.py` |
+| Governed impact | `SELF/blocks/governed-impact-contract.md` | §5.6/§5.7/§4.9 | `skills/scope.py` (dual-control + blast-radius guard) |
 | Findings | `SELF/blocks/finding-contract.md` | §6 | `skills/findings.py` |
 | Asset & change | `SELF/blocks/asset-change-contract.md` | §6.9/§6.10 | `skills/assets.py`, `skills/changes.py` |
 | Assurance | `SELF/blocks/assurance-contract.md` | §6.11/§6.12/§6.13 | `skills/findings.py` (recipe/replay), `skills/remediation.py`, `skills/detection.py` |
 | Credential custody | `SELF/blocks/credential-custody-contract.md` | §6.14 | `skills/creds.py`, `skills/scope.py` (`--cred` guard) |
+| Risk | `SELF/blocks/risk-contract.md` | §6.15 | `skills/risk.py`, `skills/loop.py` (`risk:` predicates) |
 | Report profiles | `SELF/blocks/report-profiles.md` | §7 | `skills/reportgen.py` |
 | Technique library | `SELF/blocks/technique-library.md` | §8 | `skills/library.py` |
 | Blueprints | `SELF/blocks/blueprints.md` | §8.4 | `skills/blueprint.py` |
@@ -52,9 +54,10 @@ conflict with the engagement lifecycle in spec §2.
 
 1. `OPENHARNESS-SEC-SPEC.md` — this file's parent spec
 2. `SELF/blocks/*` in listed order: loop-contract, authorization,
-   scope-enforcement, roe-contract, finding-contract,
-   asset-change-contract, assurance-contract, credential-custody-contract,
-   report-profiles, technique-library, blueprints
+   scope-enforcement, roe-contract, governed-impact-contract,
+   finding-contract, asset-change-contract, assurance-contract,
+   credential-custody-contract, risk-contract, report-profiles,
+   technique-library, blueprints
 3. `CONTRACTS.md` (this summary — must match the spec)
 4. mode packs (`modes/*.yaml`)
 5. templates (`templates/`)

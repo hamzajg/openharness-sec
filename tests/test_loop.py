@@ -357,7 +357,8 @@ class TestExitCriteria(LoopBase):
                          ["findings:min-tier=reproduced",
                           "detections:all-calibrated"])
         self.assertEqual(loop["exit_criteria"]["report"],
-                         ["findings:proven-replayable"])
+                         ["findings:proven-replayable",
+                          "risk:max-accepted=high"])
         self.assertEqual(loop["timebox"]["recon"], 2 * 3600)
 
     def test_unmet_exit_criterion_refused_exit7(self):
@@ -534,6 +535,54 @@ class TestAssuranceGate(LoopBase):
         self.assertEqual(self.phase("report")[0], 0)
         rc, _, err = self.phase("close")
         self.assertEqual(rc, 7)
+
+
+class TestKillchainCoverage(LoopBase):
+    """§2.9 — ATT&CK kill-chain coverage is derived from the finding /
+    detection ledgers, false with no profile."""
+
+    def setUp(self):
+        super().setUp()
+        self._tmp.cleanup()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.eng = H.make_engagement(self.tmp, mode="redteam")
+        self.name = "eng-test"
+
+    def test_profile_derived_from_finding_ledger(self):
+        loop = C.load_loop(self.eng)
+        cov = C.killchain_coverage(self.eng, loop)
+        self.assertTrue(cov["has_profile"], cov)
+        self.assertEqual(cov["pct"], 0)
+        # the predicate is false before any technique is demonstrated
+        ok, _ = C.eval_predicate(self.eng, loop, "killchain:>=20")
+        self.assertFalse(ok)
+        # a reproduced finding citing T1190 demonstrates initial-access
+        H.verified_finding(self.name, self.tmp)
+        cov = C.killchain_coverage(self.eng, loop)
+        self.assertIn("initial-access", cov["tactics"])
+        self.assertEqual(cov["pct"], 20)  # 1 of 5 profile tactics
+        ok, why = C.eval_predicate(self.eng, loop, "killchain:>=20")
+        self.assertTrue(ok, why)
+        ok, _ = C.eval_predicate(self.eng, loop, "killchain:>=100")
+        self.assertFalse(ok)
+
+    def test_no_profile_predicate_false(self):
+        eng = H.make_engagement(self.tmp, name="eng-plain")
+        loop = C.load_loop(eng)
+        cov = C.killchain_coverage(eng, loop)
+        self.assertFalse(cov["has_profile"])
+        ok, why = C.eval_predicate(eng, loop, "killchain:>=1")
+        self.assertFalse(ok)
+
+    def test_coverage_view_prints_killchain(self):
+        H.verified_finding(self.name, self.tmp)
+        rc, out, err = H.run(LOOP.main, ["--engagement", self.name,
+                                         "--repo-root", str(self.tmp),
+                                         "--coverage"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("kill-chain", out)
+        self.assertIn("initial-access: covered", out)
 
 
 if __name__ == "__main__":
