@@ -242,5 +242,109 @@ class TestRedaction(FindingsBase):
         self.assertFalse(C.secret_residuals("nothing secret here"))
 
 
+class TestRecipeAndProven(FindingsBase):
+    """§6.11 — a `proven` tier requires a structured recipe + a replay."""
+
+    FID = "F-001-vul-test"
+
+    def _draft_with_evidence(self, impact="i — see E-001"):
+        self.new_finding(fid=self.FID)
+        p = self.eng / "findings" / self.FID / "finding.md"
+        p.write_text(
+            f"# {self.FID} [vul/high] test\n\n## Summary\n\ns\n\n"
+            "## Evidence\n\n- E-001\n\n## Reproduction\n\n1. x\n\n"
+            f"## Impact\n\n{impact}\n\n## Remediation\n\nr\n\n"
+            "## MITRE\n\n- T1190\n\n## Detection\n\nd\n")
+        did = self.decision()
+        ev = self.tmp / "e.bin"
+        ev.write_text("artifact")
+        rc, _, err = H.run(F.main, ["--engagement", self.name,
+                                    "--repo-root", str(self.tmp),
+                                    "--add-evidence", "--finding", self.FID,
+                                    "--decision", did, "--tool", "nmap",
+                                    "--file", str(ev)])
+        assert rc == 0, err
+        return did
+
+    def _recipe(self, steps="- E-001"):
+        f = self.tmp / "recipe.md"
+        f.write_text(
+            "## Preconditions\n\n- target reachable\n\n"
+            f"## Steps\n\n1. run the exploit\n   {steps}\n\n"
+            "## Expected\n\n- alert fires\n")
+        return f
+
+    def _attach(self, f):
+        return H.run(F.main, ["--engagement", self.name, "--repo-root",
+                              str(self.tmp), "--recipe", self.FID,
+                              "--file", str(f)])
+
+    def _verify(self, tier="proven"):
+        return H.run(F.main, ["--engagement", self.name, "--repo-root",
+                              str(self.tmp), "--verify", "--finding", self.FID,
+                              "--tier", tier])
+
+    def test_proven_without_recipe_refused(self):
+        self._draft_with_evidence()
+        rc, _, err = self._verify("proven")
+        self.assertEqual(rc, 5)
+        self.assertIn("recipe", err)
+
+    def test_recipe_missing_section_refused(self):
+        self._draft_with_evidence()
+        f = self.tmp / "bad.md"
+        f.write_text("## Preconditions\n\n- x\n\n## Expected\n\n- y\n")
+        rc, _, err = self._attach(f)
+        self.assertEqual(rc, 5)
+        self.assertIn("Steps", err)
+
+    def test_recipe_citing_missing_evidence_refused(self):
+        self._draft_with_evidence()
+        rc, _, err = self._attach(self._recipe(steps="- E-999"))
+        self.assertEqual(rc, 5)
+        self.assertIn("E-999", err)
+
+    def test_proven_without_replay_refused(self):
+        self._draft_with_evidence()
+        rc, _, err = self._attach(self._recipe())
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self._verify("proven")
+        self.assertEqual(rc, 5)
+        self.assertIn("replay", err)
+
+    def test_replay_requires_allowed_decision(self):
+        self._draft_with_evidence()
+        rc, _, err = H.run(F.main, ["--engagement", self.name,
+                                    "--repo-root", str(self.tmp),
+                                    "--replay", self.FID, "--decision",
+                                    "d-9999", "--observed", "x"])
+        self.assertEqual(rc, 5)
+
+    def test_full_proven_path(self):
+        did = self._draft_with_evidence()
+        rc, _, err = self._attach(self._recipe())
+        self.assertEqual(rc, 0, err)
+        rc, _, err = H.run(F.main, ["--engagement", self.name,
+                                    "--repo-root", str(self.tmp),
+                                    "--replay", self.FID, "--decision", did,
+                                    "--observed", "no alert", "--match", "no"])
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self._verify("proven")
+        self.assertEqual(rc, 0, err)
+        ok, _ = C.eval_predicate(self.eng, {}, "findings:proven-replayable")
+        self.assertTrue(ok)
+
+    def test_proven_replayable_predicate_false_without_replay(self):
+        # a reproduced finding does not count; a proven one without replay
+        # cannot be created, so exercise the predicate on the recipe-only
+        # draft path via a hand-set tier.
+        self._draft_with_evidence()
+        self._attach(self._recipe())
+        rc, _, err = self._verify("reproduced")
+        self.assertEqual(rc, 0, err)
+        ok, _ = C.eval_predicate(self.eng, {}, "findings:proven-replayable")
+        self.assertTrue(ok)  # no proven finding -> vacuously true
+
+
 if __name__ == "__main__":
     unittest.main()

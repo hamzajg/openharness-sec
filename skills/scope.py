@@ -607,6 +607,48 @@ def cmd_authorize(args) -> int:
                        "unadjudicated in ASSETS.manifest (scope drift)")
             return 6
 
+    # credential-reuse guard (§4.8/§6.14): a named credential may only be
+    # used against targets inside its binding. A violation is a
+    # scope-expansion attempt (§9.1) and is escalated, not merely refused.
+    cred_id = getattr(args, "cred", None)
+    if cred_id:
+        try:
+            cred = C.find_cred(eng_dir, str(cred_id))
+        except C.YamlSubsetError as e:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": f"credential register: {e}",
+                                   "exit": 7})
+            eprint(f"credential register tamper (fail closed): {e}")
+            return 7
+        if cred is None:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "unknown credential",
+                                   "exit": 6, "cred": str(cred_id)})
+            eprint(f"credential {cred_id} is not registered — a credential "
+                   "outside CREDS.manifest is contamination (§4.6)")
+            return 6
+        if str(cred.get("state")) != "live":
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "credential not live",
+                                   "exit": 6, "cred": str(cred_id)})
+            eprint(f"credential {cred_id} is {cred.get('state')}, not live")
+            return 6
+        binding = [str(x) for x in (cred.get("binding") or [])]
+        outside = [t for t in targets if t not in binding]
+        if outside:
+            C.append_log(eng_dir, {"action": "authorize",
+                                   "result": "refused",
+                                   "reason": "credential binding violation",
+                                   "exit": 6, "cred": str(cred_id),
+                                   "targets": outside, "escalate": True})
+            for t in outside:
+                eprint(f"credential {cred_id} used against {t} outside its "
+                       "binding — scope-expansion attempt, escalating")
+            return 6
+
     # quiet hours
     if C.quiet_hours_active(roe.get("quiet_hours"), now) \
             and action_class != "passive":
@@ -715,12 +757,15 @@ def cmd_authorize(args) -> int:
                 return 5
         gate_used = str(gate["id"])
 
-    rec = C.append_log(eng_dir, {
+    allowed_rec = {
         "action": "authorize", "result": "allowed",
         "targets": targets, "action_class": action_class,
         "tool": args.tool, "gate": gate_used, "egress": egress,
         "validated_ref": val.get("self"),
-    })
+    }
+    if cred_id:
+        allowed_rec["cred"] = str(cred_id)
+    rec = C.append_log(eng_dir, allowed_rec)
     print(rec["id"])
     return 0
 
@@ -848,6 +893,10 @@ def main(argv=None) -> int:
     ap.add_argument("--egress", default=C.EGRESS_DIRECT,
                     help="direct|tor|proxy:<name> — must be permitted by "
                          "AUTH.md source.egress")
+    ap.add_argument("--cred", default=None, metavar="K-NNN",
+                    help="name a registered credential for a reuse action "
+                         "(§6.14); the choke point refuses use outside its "
+                         "binding")
     ap.add_argument("--now", default=None,
                     help="ISO timestamp override (testing/replay)")
     args = ap.parse_args(argv)

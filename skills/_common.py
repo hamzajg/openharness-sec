@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-SPEC_VERSION = "1.9.0"
+SPEC_VERSION = "2.0.0"
 SPEC_NAME = "OPENHARNESS-SEC-SPEC"
 
 ACTIONS_CLASSES = [
@@ -1493,6 +1493,47 @@ def eval_predicate(eng_dir: Path, loop: dict, pred: str,
             return True, "no unadjudicated drift"
         return False, "unadjudicated drift asset(s): " + ", ".join(
             str(a.get("id")) for a in drift)
+    if pred == "findings:proven-replayable":
+        bad = []
+        for fid in verified_finding_ids(eng_dir):
+            if finding_validation_tier(eng_dir, fid) != "proven":
+                continue
+            try:
+                n = len(load_replays(eng_dir, fid))
+            except YamlSubsetError as e:
+                return False, f"{fid} replay unreadable: {e}"
+            if not finding_has_recipe(eng_dir, fid) or n < 1:
+                bad.append(fid)
+        if not bad:
+            return True, "every proven finding has a recipe + replay"
+        return False, "proven finding(s) without a recipe/replay: " + \
+            ", ".join(bad)
+    if pred == "remediation:none-open":
+        try:
+            opens = open_remediations(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"remediation register unreadable: {e}"
+        if not opens:
+            return True, "no open remediation"
+        return False, "open remediation(s): " + ", ".join(
+            f"{r.get('finding')}({r.get('status')})" for r in opens)
+    if pred == "detections:all-calibrated":
+        try:
+            need = uncalibrated_findings(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"detection ledger unreadable: {e}"
+        if not need:
+            return True, "every reproduced+ finding is calibrated"
+        return False, "uncalibrated finding(s): " + ", ".join(need)
+    if pred == "credentials:none-live":
+        try:
+            live = live_creds(eng_dir)
+        except YamlSubsetError as e:
+            return False, f"credential register unreadable: {e}"
+        if not live:
+            return True, "no live credentials"
+        return False, "live credential(s): " + ", ".join(
+            str(c.get("id")) for c in live)
     return False, f"unknown predicate {pred!r}"
 
 
@@ -1775,3 +1816,162 @@ def open_changes(eng_dir: Path) -> list[dict]:
     """Changes still in the 'open' state; [] when no manifest exists."""
     return [c for c in load_changes(eng_dir)
             if str(c.get("state")) == "open"]
+
+
+# ------------------------------- reproduction recipes + replays §6.11
+
+def repro_dir(eng_dir: Path, fid: str) -> Path:
+    return Path(eng_dir) / "findings" / fid / "repro"
+
+
+def replay_path(eng_dir: Path, fid: str) -> Path:
+    return repro_dir(eng_dir, fid) / "replay.jsonl"
+
+
+def load_replays(eng_dir: Path, fid: str) -> list[dict]:
+    """Read a finding's replay log. Missing -> []; tamper raises."""
+    p = replay_path(eng_dir, fid)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"{fid} replay.jsonl tamper: {detail}")
+    return [e["record"] for e in read_chained(p)]
+
+
+def finding_has_recipe(eng_dir: Path, fid: str) -> bool:
+    return (repro_dir(eng_dir, fid) / "recipe.md").exists()
+
+
+# ----------------------------------------- remediation register §6.12
+
+REMEDIATION_RESOLVED = ("fixed", "mitigated", "wontfix")
+
+
+def remediation_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "remediation" / "REMEDIATION.manifest"
+
+
+def load_remediation(eng_dir: Path) -> list[dict]:
+    """Read the remediation register. Missing -> []; tamper raises."""
+    p = remediation_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"REMEDIATION.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def next_remediation_id(eng_dir: Path) -> str:
+    mx = 0
+    for r in load_remediation(eng_dir):
+        rid = str(r.get("id", ""))
+        if rid.startswith("R-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"R-{mx + 1:03d}"
+
+
+def latest_remediation_for(eng_dir: Path, fid: str) -> dict | None:
+    """Most recent register line for a finding, or None."""
+    found = None
+    for r in load_remediation(eng_dir):
+        if str(r.get("finding")) == fid:
+            found = r
+    return found
+
+
+def open_remediations(eng_dir: Path) -> list[dict]:
+    """Remediation lines not yet resolved (open/in-progress)."""
+    return [r for r in load_remediation(eng_dir)
+            if str(r.get("status")) not in REMEDIATION_RESOLVED]
+
+
+# --------------------------------- detection calibration ledger §6.13
+
+def detections_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "detections" / "DETECTIONS.manifest"
+
+
+def load_detections(eng_dir: Path) -> list[dict]:
+    """Read the detection ledger. Missing -> []; tamper raises."""
+    p = detections_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"DETECTIONS.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def next_detection_id(eng_dir: Path) -> str:
+    mx = 0
+    for d in load_detections(eng_dir):
+        rid = str(d.get("id", ""))
+        if rid.startswith("D-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"D-{mx + 1:03d}"
+
+
+def calibrated_findings(eng_dir: Path) -> set[str]:
+    return {str(d.get("finding")) for d in load_detections(eng_dir)
+            if d.get("finding")}
+
+
+def uncalibrated_findings(eng_dir: Path) -> list[str]:
+    """Reproduced+ findings with no detection calibration (§6.13)."""
+    have = calibrated_findings(eng_dir)
+    out = []
+    for fid in verified_finding_ids(eng_dir):
+        t = finding_validation_tier(eng_dir, fid)
+        if t in ("reproduced", "proven") and fid not in have:
+            out.append(fid)
+    return out
+
+
+# --------------------------------------------- credential register §6.14
+
+def creds_manifest_path(eng_dir: Path) -> Path:
+    return Path(eng_dir) / "creds" / "CREDS.manifest"
+
+
+def load_creds(eng_dir: Path) -> list[dict]:
+    """Read the credential register. Missing -> []; tamper raises."""
+    p = creds_manifest_path(eng_dir)
+    if not p.exists():
+        return []
+    ok, detail = verify_chained(p)
+    if not ok:
+        raise YamlSubsetError(f"CREDS.manifest tamper: {detail}")
+    return latest_per_id([e["record"] for e in read_chained(p)])
+
+
+def find_cred(eng_dir: Path, kid: str) -> dict | None:
+    for c in load_creds(eng_dir):
+        if str(c.get("id")) == kid:
+            return c
+    return None
+
+
+def next_cred_id(eng_dir: Path) -> str:
+    mx = 0
+    for c in load_creds(eng_dir):
+        rid = str(c.get("id", ""))
+        if rid.startswith("K-"):
+            try:
+                mx = max(mx, int(rid[2:]))
+            except ValueError:
+                pass
+    return f"K-{mx + 1:03d}"
+
+
+def live_creds(eng_dir: Path) -> list[dict]:
+    """Credentials still in the 'live' state; [] when no register."""
+    return [c for c in load_creds(eng_dir)
+            if str(c.get("state")) == "live"]

@@ -1,7 +1,7 @@
 # AGENTS.md — openharness-sec
 
 openharness-sec offensive-security engagement toolkit. Governing spec:
-`OPENHARNESS-SEC-SPEC.md` v1.9.0 (normative; wins all conflicts).
+`OPENHARNESS-SEC-SPEC.md` v2.0.0 (normative; wins all conflicts).
 
 ## Layout
 
@@ -9,7 +9,8 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   (hash chains, YAML-subset parser, redaction). Public skills:
   `scaffold.py`, `scope.py` (the choke point), `runtool.py`,
   `findings.py`, `reportgen.py`, `library.py`, `blueprint.py`,
-  `scenarios.py`, `loop.py`, `assets.py`, `changes.py`, `serve.py`,
+  `scenarios.py`, `loop.py`, `assets.py`, `changes.py`,
+  `remediation.py`, `detection.py`, `creds.py`, `serve.py`,
   `oracle.py`.
 - `SELF/blocks/` — authority contracts. `SELF/data/` — MITRE list,
   redaction patterns, tool→class map.
@@ -38,8 +39,10 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
 - `pentest/` — toolkit-local engagements only; real engagements live
   in target repos at `sources/<repo>/pentest/<name>/` (AUTH.md,
   GATES.md, SCENARIOS.md, LOOP.md, scope.json, validated.json, `.auth/`
-  incl. `state.json`, findings/, assets/ (`ASSETS.manifest`), changes/
-  (`CHANGES.manifest`), loot/, report/). `sources/` itself is
+  incl. `state.json`, findings/ (`repro/` per finding), assets/
+  (`ASSETS.manifest`), changes/ (`CHANGES.manifest`), remediation/
+  (`REMEDIATION.manifest`), detections/ (`DETECTIONS.manifest`), creds/
+  (`CREDS.manifest`), loot/, report/). `sources/` itself is
   gitignored.
 - `tests/` — offline unittest/pytest suites.
 
@@ -85,6 +88,19 @@ openharness-sec offensive-security engagement toolkit. Governing spec:
   choke point) and `changes.py` (`changes/CHANGES.manifest` — revert
   plan + authorized revert + principal attestation; CLOSE refuses an
   open change). Both are ledgers, never authorizers.
+- Assurance is machine-enforced: `proven` requires a reproduction recipe
+  (`findings/<F>/repro/recipe.md`) + ≥ 1 authorized replay
+  (`--recipe`/`--replay`); `remediation.py` (`remediation/
+  REMEDIATION.manifest`) tracks whether advice was acted on and flags a
+  `fixed`-then-`still-vulnerable` **regression**;
+  `detection.py` (`detections/DETECTIONS.manifest`) records the
+  expected/observed detection calibration. Exit predicates
+  `findings:proven-replayable`, `remediation:none-open`,
+  `detections:all-calibrated`.
+- Credentials are custodied: `creds.py` (`creds/CREDS.manifest`) binds
+  each reusable secret (value never stored, hash only) to an in-scope
+  target set; `scope.py authorize --cred K-NNN` refuses (exit 6) any
+  reuse outside the binding. Exit predicate `credentials:none-live`.
 - Findings are directories with lifecycle `draft → verified →
   reported`; retest adds `fixed | re-opened → closed`. `reported` only
   via reportgen.py; retest only via `findings.py --retest`.

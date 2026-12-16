@@ -150,6 +150,34 @@ def next_evidence_id(fdir: Path) -> str:
     return f"E-{n:03d}"
 
 
+# ---------------------------------------------------- reproduction §6.11
+
+RECIPE_SECTIONS = ("Preconditions", "Steps", "Expected")
+
+
+def recipe_path(fdir: Path) -> Path:
+    return fdir / "repro" / "recipe.md"
+
+
+def validate_recipe(text: str) -> tuple[bool, str]:
+    """A recipe is structured: Preconditions / Steps / Expected, and the
+    Steps must cite at least one E-NNN."""
+    for section in RECIPE_SECTIONS:
+        if not re.search(rf"^##\s+{re.escape(section)}\s*$", text, re.M):
+            return False, f"recipe missing '## {section}'"
+    if not recipe_evidence_ids(text):
+        return False, "recipe '## Steps' cite no E-NNN"
+    return True, "ok"
+
+
+def recipe_evidence_ids(text: str) -> list[str]:
+    return re.findall(r"\bE-\d{3}\b", markdown_section(text, "Steps"))
+
+
+def evidence_exists(fdir: Path, eid: str) -> bool:
+    return (fdir / "evidence" / f"{eid}.meta").exists()
+
+
 # ------------------------------------------------------------------ cmds
 
 def cmd_new(args) -> int:
@@ -327,6 +355,32 @@ def cmd_verify(args) -> int:
                 eprint("proven tier requires an objective anchor (O-N) for "
                        "an objectives-driven mode")
                 return 5
+        # §6.11: a claim of impact that cannot be re-run is an assertion.
+        rp = recipe_path(fdir)
+        if not rp.exists():
+            eprint("proven tier requires a reproduction recipe "
+                   "(findings.py --recipe F-NNN --file <path>)")
+            return 5
+        ok_recipe, why_recipe = validate_recipe(
+            rp.read_text(encoding="utf-8"))
+        if not ok_recipe:
+            eprint(f"proven tier recipe invalid: {why_recipe}")
+            return 5
+        if not any(evidence_exists(fdir, e)
+                   for e in recipe_evidence_ids(rp.read_text("utf-8"))):
+            eprint("proven tier recipe '## Steps' cite no resolvable "
+                   "evidence artifact")
+            return 5
+        try:
+            replays = C.load_replays(eng_dir, args.finding)
+        except C.YamlSubsetError as e:
+            eprint(f"replay log unreadable (fail closed): {e}")
+            return 5
+        if not any(valid_decision(eng_dir, str(r.get("decision", "")))
+                   for r in replays):
+            eprint("proven tier requires >=1 replay with a valid authorize "
+                   "decision (findings.py --replay F-NNN --decision ...)")
+            return 5
     meta["validation_tier"] = tier
     if args.cvss_vector:
         snap = {
@@ -414,7 +468,120 @@ def cmd_retest(args) -> int:
     C.append_log(eng_dir, {"action": "finding", "result": "retest",
                            "finding": fid, "verdict": result,
                            "decision": decision})
+    # §6.12 retest linkage: keep the remediation register in sync.
+    link_remediation(eng_dir, fid, result)
     print(f"{fid} retested: {new_state}")
+    return 0
+
+
+def link_remediation(eng_dir: Path, fid: str, result: str) -> dict | None:
+    """Cross-reference the remediation register on retest (§6.12):
+    fixed -> status fixed; still-vulnerable -> status open. A previously
+    `fixed` remediation that retests still-vulnerable is a regression,
+    flagged and escalated via decisions.log."""
+    try:
+        current = C.latest_remediation_for(eng_dir, fid)
+    except C.YamlSubsetError:
+        return None
+    if current is None:
+        return None
+    regression = (str(current.get("status")) == "fixed"
+                  and result == "still-vulnerable")
+    rec = dict(current)
+    rec["status"] = "fixed" if result == "fixed" else "open"
+    rec["ts"] = C.iso_now()
+    if regression:
+        rec["regression"] = True
+        audit_event(eng_dir, "remediation-regression",
+                    f"{fid}: {current.get('id')} was fixed, retests "
+                    "still-vulnerable")
+    C.append_chained(C.remediation_manifest_path(eng_dir), rec)
+    return rec
+
+
+def cmd_recipe(args) -> int:
+    """Attach a structured reproduction recipe (§6.11)."""
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fdir = finding_dir(eng_dir, args.finding)
+    if not fdir.is_dir():
+        eprint(f"no such finding {args.finding}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    src = Path(args.file)
+    if not src.is_file():
+        eprint(f"no such file {src}")
+        return 2
+    text = src.read_text(encoding="utf-8")
+    ok, why = validate_recipe(text)
+    if not ok:
+        eprint(f"recipe invalid: {why}")
+        return 5
+    ids = recipe_evidence_ids(text)
+    missing = [e for e in ids if not evidence_exists(fdir, e)]
+    if missing:
+        eprint(f"recipe '## Steps' cite evidence not present: {missing}")
+        return 5
+    rdir = fdir / "repro"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "recipe.md").write_text(text, encoding="utf-8")
+    meta["updated"] = C.iso_now()
+    save_meta(fdir, meta)
+    print(f"recipe attached to {args.finding} "
+          f"({len(ids)} evidence citation(s))")
+    return 0
+
+
+def cmd_replay(args) -> int:
+    """Record a replay of a finding's reproduction (§6.11). A re-run
+    touches the target, so it needs a phase-legal authorize decision."""
+    eng_dir = C.engagement_dir(args.engagement, args.repo_root)
+    fid = args.finding
+    fdir = finding_dir(eng_dir, fid)
+    if not fdir.is_dir():
+        eprint(f"no such finding {fid}")
+        return 2
+    meta = load_meta(fdir)
+    if meta.get("_parse_error"):
+        eprint("meta.yaml corrupt")
+        return 2
+    if not check_state_integrity(eng_dir, fdir, meta):
+        return 5
+    did = str(args.decision or "").strip()
+    rec = C.find_decision(eng_dir, did) if did else None
+    if rec is None or not (rec.get("action") == "authorize"
+                           and rec.get("result") == "allowed"):
+        eprint(f"replay decision {did or '(none)'} is not an allowed "
+              "authorize record — a re-run touches the target (§4.6)")
+        return 5
+    try:
+        loop = C.load_loop(eng_dir)
+        state = C.load_loop_state(eng_dir) if loop is not None else None
+    except C.YamlSubsetError as e:
+        eprint(f"loop state unreadable (fail closed): {e}")
+        return 5
+    if loop is not None and state is not None:
+        cur = C.effective_phase(eng_dir, loop)
+        pcs = loop.get("phase_classes") or {}
+        allowed = [str(x) for x in (pcs.get(cur) or [])]
+        if pcs and str(rec.get("action_class")) not in allowed:
+            eprint(f"replay class {rec.get('action_class')!r} is not legal "
+                   f"in phase {cur!r} (allowed: {allowed})")
+            return 5
+    match = args.match
+    if match is not None:
+        match = str(match).lower() in ("yes", "true", "1")
+    C.append_chained(C.replay_path(eng_dir, fid), {
+        "ts": C.iso_now(),
+        "decision": did,
+        "observed": str(args.observed or ""),
+        "match": match,
+    })
+    print(f"replay recorded for {fid} (decision {did})")
     return 0
 
 
@@ -501,6 +668,8 @@ def main(argv=None) -> int:
     sub.add_argument("--add-evidence", action="store_true")
     sub.add_argument("--verify", action="store_true")
     sub.add_argument("--retest", metavar="F-NNN")
+    sub.add_argument("--recipe", metavar="F-NNN")
+    sub.add_argument("--replay", metavar="F-NNN")
     sub.add_argument("--supersede", action="store_true")
     sub.add_argument("--audit", action="store_true")
     sub.add_argument("--list", action="store_true")
@@ -525,6 +694,10 @@ def main(argv=None) -> int:
     ap.add_argument("--result", default=None,
                     choices=["fixed", "still-vulnerable"],
                     help="retest verdict (§6.7)")
+    ap.add_argument("--observed", default=None,
+                    help="observed outcome during a --replay (§6.11)")
+    ap.add_argument("--match", default=None, choices=["yes", "no"],
+                    help="whether the replay matched the recipe's Expected")
     ap.add_argument("--cvss-vector", default=None)
     ap.add_argument("--cvss-score", default=None)
     ap.add_argument("--cvss-reason", default=None)
@@ -555,6 +728,18 @@ def main(argv=None) -> int:
             eprint("--retest requires --result fixed|still-vulnerable")
             return 2
         return cmd_retest(args)
+    if args.recipe:
+        args.finding = args.recipe
+        if not args.file:
+            eprint("--recipe requires --file <path>")
+            return 2
+        return cmd_recipe(args)
+    if args.replay:
+        args.finding = args.replay
+        if not (args.decision and args.observed):
+            eprint("--replay requires --decision and --observed")
+            return 2
+        return cmd_replay(args)
     if args.supersede:
         if not (args.finding and args.by):
             eprint("--supersede requires --finding and --by")

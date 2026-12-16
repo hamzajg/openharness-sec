@@ -175,6 +175,90 @@ def changes_section(eng_dir: Path) -> str:
     return "\n".join(lines)
 
 
+def reproduction_section(eng_dir: Path, findings) -> str:
+    """Reproduction status (§6.11): per finding, its validation tier and
+    — for `proven` findings — the recipe/replay evidence. Data-derived."""
+    if not findings:
+        return "_(no reported findings)_"
+    lines = ["| Finding | Validation tier | Recipe | Replays |",
+             "|---|---|---|---|"]
+    for fdir, _meta, _state in findings:
+        fid = fdir.name
+        tier = C.finding_validation_tier(eng_dir, fid) or "suspected"
+        recipe = "yes" if C.finding_has_recipe(eng_dir, fid) else "no"
+        try:
+            replays = str(len(C.load_replays(eng_dir, fid)))
+        except C.YamlSubsetError:
+            replays = "unreadable"
+        lines.append(f"| `{fid}` | {tier} | {recipe} | {replays} |")
+    return "\n".join(lines)
+
+
+def remediation_roadmap_section(eng_dir: Path, findings) -> str:
+    """Remediation roadmap (§7.2 item 6 / §6.12): one row per reported
+    finding with owner, due, status, and regression flag; a finding with
+    no register line is printed `not-retested`, never assumed fixed."""
+    try:
+        reg = C.load_remediation(eng_dir)
+    except C.YamlSubsetError as e:
+        return f"_(remediation register unreadable: {e})_"
+    if not findings:
+        return "_(no reported findings)_"
+    by_finding = {str(r.get("finding")): r for r in reg}
+    lines = ["| Finding | Owner | Due | Status | Regression |",
+             "|---|---|---|---|---|"]
+    for fdir, _meta, _state in findings:
+        fid = fdir.name
+        r = by_finding.get(fid)
+        if not r:
+            lines.append(f"| `{fid}` | — | — | not-retested | — |")
+            continue
+        lines.append(f"| `{fid}` | {r.get('owner') or '—'} | "
+                     f"{r.get('due') or '—'} | {r.get('status')} | "
+                     f"{'REGRESSION' if r.get('regression') else '—'} |")
+    return "\n".join(lines)
+
+
+def detection_section(eng_dir: Path) -> str:
+    """Detection calibration (§6.13): one row per calibration, derived
+    from the ledger — never hand-written."""
+    try:
+        dets = C.load_detections(eng_dir)
+    except C.YamlSubsetError as e:
+        return f"_(detection ledger unreadable: {e})_"
+    if not dets:
+        return "_(no detection calibrations recorded)_"
+    lines = ["| ID | Finding | Technique | Target | Expected | "
+             "Telemetry | Observed |",
+             "|---|---|---|---|---|---|---|"]
+    for d in dets:
+        lines.append(f"| `{d.get('id')}` | `{d.get('finding')}` | "
+                     f"{d.get('technique') or '—'} | "
+                     f"`{d.get('target') or '—'}` | {d.get('expected')} | "
+                     f"{d.get('telemetry')} | {d.get('observed')} |")
+    return "\n".join(lines)
+
+
+def creds_section(eng_dir: Path) -> str:
+    """Credential custody register (§6.14): id, kind, binding, custody,
+    state — ids and hashes only, never values."""
+    try:
+        creds = C.load_creds(eng_dir)
+    except C.YamlSubsetError as e:
+        return f"_(credential register unreadable: {e})_"
+    if not creds:
+        return "_(no registered credentials)_"
+    lines = ["| ID | Kind | Binding | Custody | State | Value sha256 |",
+             "|---|---|---|---|---|---|"]
+    for c in creds:
+        binding = ", ".join(str(b) for b in (c.get("binding") or []))
+        lines.append(f"| `{c.get('id')}` | {c.get('kind')} | "
+                     f"`{binding}` | {c.get('custody') or '—'} | "
+                     f"{c.get('state')} | "
+                     f"`{str(c.get('value_sha256') or '')[:16]}…` |")
+    return "\n".join(lines)
+
+
 def appendix(eng_dir: Path, decisions_digest: str) -> str:
     lines = ["## Appendix", "",
              f"- decisions.log sha256: `{decisions_digest}`",
@@ -256,6 +340,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {road}
 
+## Reproduction
+
+{ctx['reproduction']}
+
+## Credential custody
+
+{ctx['credentials']}
+
 {app}
 """
     if mode == "redteam":
@@ -296,6 +388,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Target changes and cleanup
 
 {chg}
+
+## Reproduction
+
+{ctx['reproduction']}
+
+## Credential custody
+
+{ctx['credentials']}
 
 {app}
 """
@@ -338,6 +438,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 
 {chg}
 
+## Reproduction
+
+{ctx['reproduction']}
+
+## Credential custody
+
+{ctx['credentials']}
+
 {app}
 """
     if mode == "bounty":
@@ -356,6 +464,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Target changes and cleanup
 
 {chg}
+
+## Reproduction
+
+{ctx['reproduction']}
+
+## Credential custody
+
+{ctx['credentials']}
 """
     if mode == "ctf":
         return f"""# CTF Report
@@ -381,6 +497,14 @@ def render_mode(mode: str, ctx: dict) -> str:
 ## Target changes and cleanup
 
 {chg}
+
+## Reproduction
+
+{ctx['reproduction']}
+
+## Credential custody
+
+{ctx['credentials']}
 
 {app}
 """
@@ -441,6 +565,36 @@ def main(argv=None) -> int:
                + ", ".join(str(c.get("id")) for c in open_changes))
         return 5
 
+    # assurance preflight (§7.5): a `proven` finding must carry a recipe +
+    # replay (§6.11); a redteam/blueteam report must calibrate every
+    # reproduced+ finding (§6.13); no credential may be `live` (§6.14).
+    try:
+        replayless = []
+        for fid in C.verified_finding_ids(eng_dir):
+            if C.finding_validation_tier(eng_dir, fid) != "proven":
+                continue
+            if (not C.finding_has_recipe(eng_dir, fid)
+                    or len(C.load_replays(eng_dir, fid)) < 1):
+                replayless.append(fid)
+        uncalibrated = C.uncalibrated_findings(eng_dir) \
+            if mode in ("redteam", "blueteam") else []
+        live = C.live_creds(eng_dir)
+    except C.YamlSubsetError as e:
+        eprint(f"assurance ledger unreadable (fail closed): {e}")
+        return 1
+    if replayless:
+        eprint("report refused — proven finding(s) without a "
+               "recipe/replay: " + ", ".join(replayless))
+        return 5
+    if uncalibrated:
+        eprint(f"report refused — {mode} finding(s) without detection "
+               "calibration: " + ", ".join(uncalibrated))
+        return 5
+    if live:
+        eprint("report refused — live credential(s): "
+               + ", ".join(str(c.get("id")) for c in live))
+        return 5
+
     scope_obj = C.read_json(eng_dir / "scope.json") \
         if (eng_dir / "scope.json").exists() else {}
     try:
@@ -487,18 +641,16 @@ def main(argv=None) -> int:
         "invocation passed the scope.py choke point and is recorded in "
         "decisions.log with a decision id."
     )
-    roadmap = (
-        "### 30 days\n- Triage and patch critical/high findings\n\n"
-        "### 60 days\n- Address medium findings; tune detections\n\n"
-        "### 90 days\n- Low/informational backlog; ROE review"
-    )
     ctx = {
         "findings_md": findings_md,
         "exec_summary": exec_summary(findings, val),
         "scope_recap": scope_recap,
         "methodology": methodology,
         "not_tested": not_tested_section(roe, mode),
-        "roadmap": roadmap,
+        "roadmap": remediation_roadmap_section(eng_dir, findings),
+        "reproduction": reproduction_section(eng_dir, findings),
+        "detections": detection_section(eng_dir),
+        "credentials": creds_section(eng_dir),
         "appendix": appendix(eng_dir, decisions_digest),
         "drift": drift_section(eng_dir),
         "changes": changes_section(eng_dir),

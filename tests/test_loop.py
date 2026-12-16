@@ -11,6 +11,8 @@ import scope as S
 import loop as LOOP
 import findings as F
 import assets as A
+import remediation as REM
+import creds as K
 
 
 def write_loop(eng, text):
@@ -352,7 +354,10 @@ class TestExitCriteria(LoopBase):
     def test_exit_criteria_and_timebox_parsed(self):
         loop = C.load_loop(self.eng)
         self.assertEqual(loop["exit_criteria"]["exploit"],
-                         ["findings:min-tier=reproduced"])
+                         ["findings:min-tier=reproduced",
+                          "detections:all-calibrated"])
+        self.assertEqual(loop["exit_criteria"]["report"],
+                         ["findings:proven-replayable"])
         self.assertEqual(loop["timebox"]["recon"], 2 * 3600)
 
     def test_unmet_exit_criterion_refused_exit7(self):
@@ -480,6 +485,55 @@ class TestTimebox(LoopBase):
         rc, _, err = self.phase("report")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.state()["current_phase"], "report")
+
+
+class TestAssuranceGate(LoopBase):
+    """§2.3 / §2.1 — the 2.0.0 predicates machine-gate CLOSE."""
+
+    def _close_loop_with(self, criteria):
+        write_loop(self.eng, CLOSE_LOOP.replace(
+            "entry_criteria:",
+            f"entry_criteria:\n  close: [{criteria}]"))
+
+    def test_open_remediation_blocks_close(self):
+        H.verified_finding(self.name, self.tmp)
+        H.run(REM.main, ["--engagement", self.name, "--repo-root",
+                         str(self.tmp), "--set", "F-001-vul-test",
+                         "--status", "open", "--owner", "Alice"])
+        self._close_loop_with("remediation:none-open")
+        self.assertEqual(self.phase("recon")[0], 0)
+        self.assertEqual(self.phase("report")[0], 0)
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
+        self.assertIn("entry", err)
+        H.run(REM.main, ["--engagement", self.name, "--repo-root",
+                         str(self.tmp), "--set", "F-001-vul-test",
+                         "--status", "fixed", "--owner", "Alice"])
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 0, err)
+
+    def test_live_credential_blocks_close(self):
+        did = H.verified_finding(self.name, self.tmp)
+        H.run(K.main, ["--engagement", self.name, "--repo-root", str(self.tmp),
+                       "--register", "--kind", "password", "--binding",
+                       "10.10.1.1", "--source-decision", did, "--value", "s"])
+        self._close_loop_with("credentials:none-live")
+        self.assertEqual(self.phase("recon")[0], 0)
+        self.assertEqual(self.phase("report")[0], 0)
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
+        self.assertIn("entry", err)
+        H.run(K.main, ["--engagement", self.name, "--repo-root", str(self.tmp),
+                       "--destroy", "K-001", "--by", H.PRINCIPAL])
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 0, err)
+
+    def test_unknown_assurance_predicate_fails_closed(self):
+        self._close_loop_with("remediation:bogus")
+        self.assertEqual(self.phase("recon")[0], 0)
+        self.assertEqual(self.phase("report")[0], 0)
+        rc, _, err = self.phase("close")
+        self.assertEqual(rc, 7)
 
 
 if __name__ == "__main__":

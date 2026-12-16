@@ -78,7 +78,7 @@ EOF
   "scope_hash": "<sha256 of scope.json>",
   "auth_doc_hash": "<sha256 of authorization_doc content>",
   "mode": "<mode>",
-  "spec_version": "1.9.0",
+  "spec_version": "2.0.0",
   "prev": null,
   "self": "<sha256 of this record sans self field>"
 }
