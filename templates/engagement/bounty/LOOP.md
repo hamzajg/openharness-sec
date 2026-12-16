@@ -15,9 +15,10 @@ phase_classes:
   close: []
 entry_criteria:
   recon: [scenarios:passive-present]
-  close: [changes:none-unreverted, assets:resolved]
+  close: [changes:none-unreverted, assets:resolved, remediation:none-open, credentials:none-live]
 exit_criteria:
-  exploit: [findings:min-tier=reproduced]
+  exploit: [findings:min-tier=reproduced, detections:all-calibrated]
+  report: [findings:proven-replayable]
 exit_gates: []
 timebox:
   recon: 4h

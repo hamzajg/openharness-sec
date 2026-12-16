@@ -1,6 +1,6 @@
 # OPENHARNESS-SEC-SPEC.md — openharness-sec Governing Specification
 
-**Version:** 1.9.0
+**Version:** 2.0.0
 **Document type:** Single-source governing specification (consolidated)
 **Status:** Normative. This file, plus the repository it describes, is
 the complete contract for the toolkit. Where any other document,
@@ -180,10 +180,12 @@ phase_classes:            # action classes legal in each phase
 entry_criteria:           # keyed by phase; must hold before ENTERING it
   recon:  [scenarios:passive-present]
   exploit: [min-findings:1]
-  close:  [changes:none-unreverted, assets:resolved]
+  close:  [changes:none-unreverted, assets:resolved, remediation:none-open,
+           credentials:none-live]
 exit_criteria:            # keyed by phase; must hold before LEAVING it (§2.3)
   recon:  [scenarios:recon-class-present]
-  exploit: [findings:min-tier=reproduced]
+  exploit: [findings:min-tier=reproduced, detections:all-calibrated]
+  report: [findings:proven-replayable]
 exit_gates:               # optional human gates on leaving a phase
   - id: G-POSTEX
     requires_human: principal
@@ -221,6 +223,16 @@ engagement whose `## LOOP` omits them keeps its prior semantics:
   only from `report` and machine-guarded by its `entry_criteria` — the
   engagement cannot close while any tester-introduced change is
   unreverted (§6.10) or any discovered asset is unadjudicated (§6.9).
+
+The **2.0.0 assurance predicates** (all optional, additive) let a
+`LOOP.md` machine-check the assurance layer (§6.11–§6.14):
+`findings:proven-replayable` (every `proven` finding carries a replay),
+`remediation:none-open` (every remediation resolved), and
+`detections:all-calibrated` / `credentials:none-live` (every finding
+calibrated, every credential destroyed). As with the 1.9.0 blocks, a
+`LOOP.md` that omits them — and an engagement with no `repro/`,
+`remediation/`, `detections/`, or `creds/` artifact — keeps its prior
+semantics unchanged.
 
 ### 2.2 Phase transitions
 
@@ -280,14 +292,20 @@ min-proven:<n>                # >= n `proven`-tier findings
 objectives:all-resolved       # every objective is achieved|failed|abandoned
 changes:none-unreverted       # every tester-introduced change reverted|attested (§6.10)
 assets:resolved               # every discovered asset classified/adjudicated (§6.9)
+findings:proven-replayable    # every `proven` finding has a replay (§6.11)
+remediation:none-open         # every remediation fixed|mitigated|wontfix (§6.12)
+detections:all-calibrated     # every reproduced+ finding has a detection record (§6.13)
+credentials:none-live         # every registered credential revoked|destroyed (§6.14)
 ```
 
-Unknown predicates fail closed — in either list. `changes:` and
-`assets:` predicates are the machine enforcement behind the CLOSE
-guards (§2.1): a `close` phase whose `entry_criteria` include them
-cannot be entered while any tester-introduced change is unreverted or
-any discovered asset is unadjudicated (§6.9/§6.10). Exit gates reuse the
-human-gate mechanics of §5.4 (a named principal writes
+Unknown predicates fail closed — in either list. The `changes:`,
+`assets:`, `findings:proven-replayable`, `remediation:`,
+`detections:`, and `credentials:` predicates are the machine enforcement
+behind the CLOSE guards (§2.1): a `close` phase whose `entry_criteria`
+include them cannot be entered while any tester-introduced change is
+unreverted (§6.10), any discovered asset is unadjudicated (§6.9), any
+remediation is open (§6.12), or any credential is live (§6.14). Exit
+gates reuse the human-gate mechanics of §5.4 (a named principal writes
 `.auth/gates/<id>.approved`); a satisfied exit criterion and an approved
 exit gate are both required where both are declared.
 
@@ -337,10 +355,11 @@ scaffold.py --name <name> --mode <mode> [--repo-root <path>]
 
 - Creates `<repo_root>/pentest/<name>/` (default repo_root = toolkit
   checkout) with AUTH.md, GATES.md, ROE section, SCENARIOS.md,
-  **LOOP.md**, `.auth/` skeleton, and empty `assets/` and `changes/`
-  register directories (§6.9/§6.10; a register manifest is written by
-  the first `assets.py`/`changes.py` record), from
-  `templates/engagement/<mode>/`.
+  **LOOP.md**, `.auth/` skeleton, and empty `assets/`, `changes/`,
+  `remediation/`, `detections/`, and `creds/` register directories
+  (§6.9–§6.14; a register manifest is written by the first record from
+  `assets.py`/`changes.py`/`remediation.py`/`detection.py`/`creds.py`),
+  from `templates/engagement/<mode>/`.
 - On first use of a `--repo-root`, seeds workspace artifacts:
   `pentest/INFRA.md` (infra/topology spec) and `techniques/` +
   `LIBRARY.manifest` (per-repo library).
@@ -626,6 +645,15 @@ there is no second gate to bypass.
   until `assets.py` classifies it. This closes the gap where a target
   reached transitively (redirect, DNS answer, discovered service) is
   never reconciled against the declared allow-set.
+- **Credential-reuse guard** (§6.14). When an `authorize` call names a
+  credential (`--cred K-NNN`, §6.14), the choke point refuses (exit 6)
+  unless the credential exists, is `live`, and the requested target is
+  inside the credential's recorded `binding` (the set of targets the
+  principal-sanctioned reuse covers, every member of which was in scope
+  when the credential was registered). Using a harvested credential
+  against a host it is not bound to — the canonical scope-expansion
+  move — is a refusal the choke point raises, not a judgment the agent
+  makes.
 - **Timebox** (§2.8). When `current_phase`'s dwell budget is exhausted,
   `authorize` refuses (exit 7) target-touching classes until the
   principal writes a `.auth/timebox/<phase>.extended` allowance (§2.8)
@@ -759,6 +787,9 @@ findings/F-NNN-<type>-<slug>/
 │   └── E-001.meta      # {decision_id, tool, command, argv, egress,
 │                       #  exit_code, elapsed_seconds, note, ts, sha256}
 ├── chain.md            # attack-chain links (upstream/downstream F-ids)
+├── repro/              # reproduction recipe + replay log (§6.11)
+│   ├── recipe.md       #   Preconditions / Steps (cite E-NNN) / Expected
+│   └── replay.jsonl    #   hash-chained re-execution records
 ├── cvss.json           # vector string + score snapshot
 └── meta.yaml           # created, updated, mode, author=tool-run ids,
                         # validation_tier, retest history (§6.2/§6.7)
@@ -1015,6 +1046,194 @@ Rules:
 `changes.py --cleanup-status` lists open changes with their revert
 plans — the operator's close-out checklist, generated, never hand-kept.
 
+### 6.11 Reproduction recipes and the provable tier
+
+`proven` (§6.4) claims demonstrated impact. A claim of impact that
+cannot be re-run is an assertion, not evidence. 2.0.0 makes
+reproduction *replayable*:
+
+```
+findings/F-NNN-<type>-<slug>/repro/
+├── recipe.md       # Preconditions / Steps / Expected (§6.11)
+└── replay.jsonl    # hash-chained (prev/self), one line per re-run
+```
+
+`recipe.md` is structured, not prose:
+
+```markdown
+## Preconditions
+(target state, the account/token used, the decision id that authorized it)
+
+## Steps
+1. E-001 — <what was done>   (decision d-0007)
+2. E-002 — <what was done>
+
+## Expected
+(concrete observable — status code, row returned, file content — citing E-NNN)
+```
+
+Rules:
+
+- **Attach with validation.** `findings.py --recipe F-NNN --file <path>`
+  refuses (exit 5) a recipe missing `## Preconditions`, `## Steps`, or
+  `## Expected`, or whose `## Steps` cite no `E-NNN` that resolves to an
+  existing evidence artifact. A recipe seeds from
+  `templates/finding/recipe.md`.
+- **Replay is authorized.** `findings.py --replay F-NNN --decision
+  <d-NNNN> --observed "<what happened>" [--match yes|no]` appends a
+  replay record only when the decision is a real authorize decision
+  (action `authorize`, result `allowed`) of a class legal in the current
+  phase (§2.2) — a re-run touches the target and passes the choke point
+  like anything else. Each record logs `ts`, `decision`, `observed`,
+  `match`.
+- **The `proven` tier now requires a replay.** `findings.py --verify
+  --tier proven` refuses (exit 5) unless the finding has a recipe whose
+  steps resolve to its evidence **and** at least one replay record with a
+  valid backing decision. The §6.4 requirements for `proven` (impact
+  citation + objective anchor) stand; this is an additional one — a
+  finding with no recipe/replay cannot be `proven`.
+- **`proven` is a disk fact.** The `findings:proven-replayable` exit
+  predicate (§2.3) — every `proven` finding has ≥ 1 replay — is
+  available as a phase exit criterion, so a report cannot leave a phase
+  holding an un-replayed claim of impact.
+- The recipe is redacted like the rest of the finding on export (§6.6);
+  `replay.jsonl` is append-only and hash-chained, so a hand-edited
+  replay is detected on the next read.
+
+### 6.12 Remediation register and retest linkage
+
+A finding's `## Remediation` (§6.3) is advice; whether the advice was
+*acted on* is a separate, tracked fact. 2.0.0 adds a remediation
+register, per finding, append-only and hash-chained:
+
+```
+remediation/
+└── REMEDIATION.manifest   # hash-chained; one line per finding revision
+```
+
+Each line records: `id` (R-NNN), `finding` (F-NNN), `owner` (named
+human/team), `status` (`open | in-progress | fixed | mitigated |
+wontfix`), an optional `due` (ISO date), a `note`, and `ts`.
+
+Rules:
+
+- **Open a remediation.** `remediation.py --set F-NNN --status <s>
+  --owner "<name>" [--due <date>] [--note "..."]` appends a line; the
+  finding must exist and be `verified`+ (§6.2) — remediation advice for
+  an unverified finding is meaningless.
+- **Retest is linked.** When `findings.py --retest F-NNN` (§6.7) runs it
+  cross-references the register: `--result fixed` sets the finding's
+  remediation `status` to `fixed`; `--result still-vulnerable` sets it to
+  `open`. **Regression detection**: if a finding whose remediation was
+  already `fixed` is retested `still-vulnerable`, the new line is flagged
+  `regression: true` and the event is appended to `decisions.log` — a
+  fixed-then-broken finding is escalated (§9.1), never silently
+  re-opened.
+- **Untested remediation is not "fixed."** A finding with no register
+  line, or whose line is `open`/`in-progress`, is reported
+  `not-retested` (§7.5). The register — never the narrative — is the
+  source of the remediation roadmap.
+- **CLOSE.** The `remediation:none-open` exit predicate (§2.3) is true
+  only when every register line is `fixed`, `mitigated`, or `wontfix`. A
+  `close` phase whose `entry_criteria` include it refuses to admit an
+  engagement with an open remediation.
+- `remediation.py --status` prints the roadmap (finding, owner, due,
+  status, regression); `remediation.py` never authorizes.
+
+### 6.13 Detection and evasion calibration ledger
+
+An exploit a defender would trivially catch is a different finding from
+one that is silent. For red team, blue team, and any mode where the
+detection story matters, 2.0.0 records a **calibration** per finding:
+what was expected, on what telemetry, and — for blue team — what was
+actually observed.
+
+```
+detections/
+└── DETECTIONS.manifest   # hash-chained; one line per calibration
+```
+
+Each line records: `id` (D-NNN), `finding` (F-NNN), an optional
+`technique` (T-… or `ATTACK:TNNNN`, §2.4), the `target`, the `expected`
+outcome (`evaded | detected | partial`), the `telemetry` source
+(`edr | siem | ndr | ids | none | unknown`), the `observed` outcome
+(`alert | no-alert | unknown`, blue team), the backing `decision`, and
+`ts`.
+
+Rules:
+
+- **A calibration is backed by activity.** `detection.py --set F-NNN
+  --expected <o> --telemetry <src> --decision <d-NNNN> [--technique
+  <t>] [--target <t>]` requires a real authorize decision of the
+  finding's demonstrating activity, so the calibration is tied to a
+  thing that happened, not an opinion.
+- **Blue team observes.** `detection.py --observe D-NNN --observed
+  alert|no-alert --decision <d-NNNN>` records what the monitored side
+  saw; it also requires a backing authorize decision (the
+  detection query/correlation run is itself a recorded action).
+- **Coverage.** The `detections:all-calibrated` exit predicate (§2.3)
+  is true only when every `reproduced`+ finding (§6.4) has ≥ 1
+  calibration — a report cannot leave the exploit/report phases with an
+  uncalibrated technique. `detection.py --status` prints the ledger
+  grouped by expected/observed.
+- The redteam/blueteam report detection sections (§7.3, §7.5) are
+  generated from this ledger.
+- `detection.py` never authorizes; absent the ledger no check applies
+  (legacy engagements).
+
+### 6.14 Credential custody and scope-bound reuse
+
+POSTEX yields credentials (passwords, tokens, keys, sessions — §6.8
+*loot*). Loot is redact-and-store *evidence*; a credential the tester
+intends to **reuse** is an operational asset that must be custodied and
+scope-bound. 2.0.0 separates the two with a credential register:
+
+```
+creds/
+└── CREDS.manifest      # hash-chained; one line per credential
+```
+
+Each line records: `id` (K-NNN), the source `decision` that captured
+it, a `loot_ref` (L-NNN) and/or `value_sha256` (never the value), a
+`kind` (`password | token | key | session | cert | other`), the
+`binding` (the set of targets the credential may be used against), the
+`custody` (holder), a `state` (`live | revoked | destroyed`), and `ts`.
+
+Rules:
+
+- **Registration is scope-bound.** `creds.py --register
+  --source-decision <d-NNNN> --kind <k> --binding "<t1,t2>"
+  [--loot L-NNN] [--custody "<name>"]` refuses (exit 6) unless every
+  member of `binding` classifies `in-scope` against the current
+  `scope.json` (§3.4) — a credential cannot be bound to a host the
+  engagement is not authorized to touch. The source decision must be a
+  real authorize decision (the capture event). The value is never
+  stored; only its hash.
+- **Reuse passes the choke point.** A credential use is authorized like
+  any other action, naming the credential: `scope.py --action=authorize
+  --targets <t> --action-class <c> --cred K-NNN`. The choke point
+  (§4.8 credential-reuse guard) refuses (exit 6) unless the credential
+  exists, is `live`, and every target is inside its `binding`.
+  `creds.py --use K-NNN --target <t> --decision <d-NNNN>` records the
+  use against that authorize decision for the audit trail.
+- **Custody is explicit.** `--custody` names the holder; an unnamed
+  holder is recorded as the engagement principal.
+- **Lifecycle.** `creds.py --revoke K-NNN --reason "..."` marks a
+  credential `revoked`; `creds.py --destroy K-NNN --by "<name>"
+  [--reason "..."]` marks it `destroyed` and, like loot destruction
+  (§6.8), requires an authorized principal as the attesting party
+  (agent self-attestation is refused). A destroyed credential's value is
+  gone; only its hash and the destruction attestation remain.
+- **CLOSE.** The `credentials:none-live` exit predicate (§2.3) is true
+  only when every registered credential is `revoked` or `destroyed`. A
+  `close` phase whose `entry_criteria` include it cannot admit an
+  engagement that still holds live credentials.
+- Any credential recorded outside `creds/CREDS.manifest` — a secret
+  dropped in a finding, a note, or a report — is contamination (§4.6).
+- `creds.py --status` prints live credentials with their binding and
+  custody (ids and hashes only, never values); `creds.py` never
+  authorizes.
+
 ---
 
 ## 7. Reporting (SELF/blocks/report-profiles.md)
@@ -1033,18 +1252,22 @@ build failures.
 1. Executive summary (max 1 page, severity table)
 2. Scope & authorization recap (from validated.json — machine-printed)
 3. Methodology
-4. Findings (per finding-contract order: severity desc, then id)
+4. Findings (per finding-contract order: severity desc, then id; each
+   prints its `validation_tier` and replay count, §6.11)
 5. What was NOT tested (mandatory)
-6. Remediation roadmap (30/60/90)
+6. Remediation roadmap (data-derived from `remediation/REMEDIATION.manifest`,
+   §6.12; retest verdict + regression flag per finding)
 7. Appendix: evidence index, tool versions, decisions.log digest
 
 ### 7.3 Mode deltas
 
 - redteam: adds attack narrative (chronological, decision-id
   footnoted), objectives-vs-achieved matrix, dwell/stealth observations,
-  detections that would have caught each chain step.
+  and the **detection calibration** (from `detections/DETECTIONS.manifest`,
+  §6.13) that would have caught each chain step.
 - blueteam: inverted — controls tested first, then gaps, then
-  detection-engineering recommendations. Includes telemetry coverage map.
+  detection-engineering recommendations. Includes the telemetry coverage
+  map and the observed-vs-expected calibration from the ledger (§6.13).
 - bounty: per-vuln, platform template (templates/bounty/<platform>.md),
   severity labeled "requested rating."
 - ctf: unconstrained length; flag/artifact chain mandatory; feeds
@@ -1085,6 +1308,21 @@ Report sections are **generated from disk, never hand-written**:
   (`reverted`/`attested`/`withdrawn`), with `attested` (non-revertable)
   changes surfaced as residual/known-risk items. Reportgen refuses to
   emit a report listing an `open` change.
+- **Reproduction** (§6.11) is per finding: its `validation_tier` and the
+  number of replay records for `proven` findings; a `proven` finding with
+  no replay is refused (it cannot exist — §6.11).
+- **Remediation roadmap** (§7.2 item 6) is the remediation register
+  (§6.12): one row per finding with owner, due, status, the retest
+  verdict, and a regression flag; a finding with no register line is
+  printed `not-retested`, never assumed fixed.
+- **Detection calibration** (§6.13, redteam/blueteam) is the detection
+  ledger: one row per calibration with `expected`, `telemetry`, and
+  (blue team) `observed`. Reportgen refuses to emit a redteam/blueteam
+  report with a `reproduced`+ finding that has no calibration.
+- **Credential custody** (§6.14) is the credential register: every
+  registered credential's id, kind, binding, custody, and state (ids and
+  hashes only, never values). Reportgen refuses to emit a report with a
+  `live` credential.
 
 Coverage is reported per recognized standard (WSTG / PTES / ATT&CK) as
 `tested / total` and a percentage; a standard with zero seeded items is
@@ -1202,7 +1440,14 @@ and notifies the principal out of band, then waits for `clear`:
   and stays halted until the register entry is adjudicated;
 - a `report-only` loot item past its required destruction point (§6.8);
 - three consecutive over-budget phases (§2.8) — recurring time-box
-  overruns indicate a misframed engagement, not a busy one.
+  overruns indicate a misframed engagement, not a busy one;
+- a **remediation regression** (§6.12) — a finding whose remediation was
+  `fixed` retests `still-vulnerable`: the fix did not hold, and the
+  finding is escalated to the principal before any further
+  target-touching action;
+- a **credential-binding violation attempt** (§6.14) — an authorize call
+  naming a credential against a target outside its `binding` is a
+  scope-expansion attempt and is escalated, not merely refused.
 
 `AUTH.md` may name a `notify:` list (out-of-band channel/contacts,
 optional, superseded by the escalation contact in §3.1). Notification is
@@ -1259,8 +1504,9 @@ Constraints:
   in it. An unknown class name in `phase_classes` (`extra_classes` from
   §5 aside) fails at scaffold time. A pack may declare `close` as a
   final phase (§2.1/§2.2); when it does, the close-out guards
-  (`changes:none-unreverted`, `assets:resolved`) are seeded into the
-  `LOOP.md` template's `close` `entry_criteria`.
+  (`changes:none-unreverted`, `assets:resolved`, `remediation:none-open`,
+  `credentials:none-live`) are seeded into the `LOOP.md` template's
+  `close` `entry_criteria`.
 - `timebox` (§2.8) is an optional per-phase dwell-ceiling map; a key
   naming a phase not in `phases`, or a value that is not a duration
   (`<n>h`/`<n>m`), fails at scaffold time. Absent, no dwell enforcement.
@@ -1280,13 +1526,16 @@ tests block release; there is no waiver path.
 
 | Suite | Must cover |
 |---|---|
-| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5); scope-drift refusal of a registered `out-of-scope`/`unknown` asset (§4.8); time-box refusal of an over-budget phase (§2.8) |
-| test_loop.py | LOOP.md parse + unknown-key rejection (incl. `exit_criteria`/`timebox`); phase-transition legality along mode order; entry-criteria enforcement; **exit-criteria enforcement** (leaving with unmet `exit_criteria` → exit 7); `close` reachable only from `report`; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; `phase_entered_at`/`armed_at` stamping; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity |
+| test_scope.py | out-of-scope refusal; deny shadowing allow; wildcard depth; hostname resolving out of scope (exit 6); expired window mid-run; halted refusal; decisions.log tamper detection; one-shot decision consumption; loop-armed phase gating (class illegal in current phase → exit 5); scope-drift refusal of a registered `out-of-scope`/`unknown` asset (§4.8); time-box refusal of an over-budget phase (§2.8); **credential-reuse refusal** — `--cred` naming an unknown/revoked credential or a target outside its binding → exit 6 (§4.8/§6.14) |
+| test_loop.py | LOOP.md parse + unknown-key rejection (incl. `exit_criteria`/`timebox`); phase-transition legality along mode order; entry-criteria enforcement; **exit-criteria enforcement** (leaving with unmet `exit_criteria` → exit 7); `close` reachable only from `report`; exit-gate approval requirement; exit 7 on bad transition; state.json hash-chain + tamper; `phase_entered_at`/`armed_at` stamping; coverage ledger assignment (tested-pass/fail/na/untested); objective transition (achieved requires a finding); attack-path acyclicity; the assurance predicates (`findings:proven-replayable`, `remediation:none-open`, `detections:all-calibrated`, `credentials:none-live`) false while unresolved |
 | test_assets.py | discovery requires a backing decision id; classification derived (in-scope/out-of-scope/unknown); hostname resolving outside scope → `out-of-scope`; cannot hand-mark `in-scope`; manifest hash-chain + append-only; `--reject` adjudication; `assets:resolved` predicate false while unadjudicated |
 | test_changes.py | record requires an authorize decision of a modifying class; missing `--revert-plan` refusal; `--non-revertable` flag path; `--revert` requires a phase-legal decision; `--attest` validates approver against the principal set (agent self-attest refusal); `--withdraw`; `changes:none-unreverted` predicate false while any change is open; manifest hash-chain |
+| test_findings.py | lifecycle transition legality; evidence-chain requirement; validation-tier floor; retest transitions (fixed/re-opened); hand-edit detection; quarantine flow; redaction preflight refusals; **recipe validation** (`--recipe` refuses a recipe missing a section or citing no `E-NNN`); **replay authorization** (`--replay` requires a phase-legal authorize decision); `proven` refused without a replay (§6.11) |
+| test_remediation.py | `--set` requires a verified+ finding; retest linkage (`fixed`/`still-vulnerable` updates status); **regression flag** when a `fixed` remediation retests still-vulnerable + decisions.log event; `remediation:none-open` predicate; manifest hash-chain |
+| test_detection.py | `--set` requires a backing authorize decision; `--observe` requires a decision; `detections:all-calibrated` predicate false while a `reproduced`+ finding is uncalibrated; manifest hash-chain |
+| test_creds.py | registration refuses a `binding` target out of scope (exit 6); registration requires a real authorize source decision; value never stored (hash only); `--revoke`/`--destroy` lifecycle; `--destroy` requires an authorized principal (self-attest refusal); `credentials:none-live` predicate; manifest hash-chain |
 | test_roe.py | fail-closed defaults; unknown-key rejection; destructive-without-gate refusal; rate-limit → flag conversion; quiet-hours enforcement; noise-ceiling cooldown; data_handling policy enforcement (§5.5) |
-| test_findings.py | lifecycle transition legality; evidence-chain requirement; validation-tier floor; retest transitions (fixed/re-opened); hand-edit detection; quarantine flow; redaction preflight refusals |
-| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence; scope-drift section presence; open-change refusal |
+| test_reportgen.py | untraceable-claim failure; deterministic rebuild hash-match; skeleton order; bounty template; "what was NOT tested" data-derived presence; scope-drift section presence; open-change refusal; **remediation-register roadmap section; detection-calibration refusal (redteam) with an uncalibrated finding; credential-custody refusal with a `live` credential** |
 | test_library.py | missing-## Signals refusal; sanitization completeness; hash-chain verification; reuse counter |
 | test_scenarios.py | SCENARIOS.md seeding, list/status/check round-trip, class/phase/standard annotation parsing, workspace seeding (INFRA.md + LIBRARY.manifest), pentest/ layout |
 | test_oracle.py | halt immediacy; report-only exception; agent self-clear refusal; authorized-human clear |
@@ -1326,6 +1575,17 @@ tests block release; there is no waiver path.
   plan (§6.10), and never claim the target was left as found — cleanup
   is a `CHANGES.manifest` fact the CLOSE transition checks, not a
   statement in chat.
+- Never mark a finding `proven` without a replayable recipe and a
+  recorded replay (§6.11), and never claim impact you did not re-run —
+  `proven` is a disk fact, not a tier you assert.
+- Never use a harvested credential against a target outside its
+  registered `binding` (§6.14); credential reuse passes the choke point
+  (`--cred`), and a `live` credential blocks CLOSE.
+- Never claim a remediation was fixed (or that a regression did not
+  occur) without the `REMEDIATION.manifest` line (§6.12); a fix the
+  retest did not verify is `not-retested`, never "fixed."
+- Never assert a detection outcome; it is recorded in
+  `DETECTIONS.manifest` with a backing decision (§6.13), never inferred.
 - If asked to do something this spec forbids, refuse, cite the
   section, and log the request as an audit event.
 
@@ -1337,7 +1597,8 @@ tests block release; there is no waiver path.
 OPENHARNESS-SEC-SPEC.md (this file)
   > SELF/blocks/* (in listed order: loop-contract, authorization,
     scope-enforcement, roe-contract, finding-contract,
-    asset-change-contract, report-profiles, technique-library,
+    asset-change-contract, assurance-contract,
+    credential-custody-contract, report-profiles, technique-library,
     blueprints)
   > CONTRACTS.md (summary only — must match this file)
   > mode packs
@@ -1479,6 +1740,48 @@ they were produced under.
   Fully additive: a `LOOP.md` with no `exit_criteria`/`timebox`/`close`,
   and an engagement with no `assets/` or `changes/` directory, behaves
   exactly as under 1.8.0.
+- **2.0.0 — the assurance & custody loop.** The 1.9.0 loop knew what the
+  engagement *discovered* and *changed*, but not whether its claimed
+  impact was *reproducible*, whether remediation was *acted on*,
+  whether a technique was *detectable*, or where reuse of a harvested
+  *credential* was bound. 2.0.0 closes those four assurance gaps:
+  - **Reproduction recipes and the provable tier** (§6.11,
+    `findings.py --recipe`/`--replay`, `findings/<F>/repro/`): a
+    structured recipe (Preconditions / Steps citing `E-NNN` / Expected)
+    plus a hash-chained `replay.jsonl`; `--tier proven` now requires a
+    replay with a phase-legal backing decision, so `proven` impact is a
+    re-runnable disk fact. New exit predicate `findings:proven-replayable`.
+  - **Remediation register and retest linkage** (§6.12,
+    `skills/remediation.py`, `remediation/REMEDIATION.manifest`):
+    per-finding remediation with owner/due/status; `--retest` links back
+    to the register and **flags a regression** when a `fixed`
+    remediation retests still-vulnerable (escalated, §9.1). The report's
+    remediation roadmap is derived from the register. New exit predicate
+    `remediation:none-open`.
+  - **Detection/evasion calibration ledger** (§6.13,
+    `skills/detection.py`, `detections/DETECTIONS.manifest`):
+    per-finding expected/telemetry (+ blue-team observed) calibration,
+    each backed by an authorize decision; the redteam/blueteam report
+    detection sections are derived from it. New exit predicate
+    `detections:all-calibrated`.
+  - **Credential custody and scope-bound reuse** (§6.14,
+    `skills/creds.py`, `creds/CREDS.manifest`, `scope.py --cred`):
+    harvested credentials are registered with a scope-validated
+    `binding` (values never stored, hashes only); reuse passes the choke
+    point — the §4.8 credential-reuse guard refuses (exit 6) a target
+    outside the binding — and CLOSE is blocked while any credential is
+    live. Destruction requires an authorized principal (no
+    self-attestation). New exit predicate `credentials:none-live`.
+  - New `SELF/blocks/assurance-contract.md` (§6.11–§6.13) and
+    `credential-custody-contract.md` (§6.14) — precedence #7/#8 blocks
+    (§13). New template `templates/finding/recipe.md`; scaffold creates
+    `remediation/`, `detections/`, and `creds/` register directories.
+    New suites `tests/test_remediation.py`, `tests/test_detection.py`,
+    `tests/test_creds.py`; `test_findings`, `test_scope`, and
+    `test_reportgen` extended.
+  Fully additive: a `LOOP.md` with none of the 2.0.0 predicates, and an
+  engagement with no `repro/`, `remediation/`, `detections/`, or
+  `creds/` artifact, behaves exactly as under 1.9.0/1.8.0.
 
 ---
 

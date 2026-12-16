@@ -10,6 +10,8 @@ import findings as F
 import reportgen
 import assets as A
 import changes as CH
+import remediation as REM
+import creds as K
 
 
 class ReportBase(unittest.TestCase):
@@ -222,6 +224,60 @@ class TestBuild(ReportBase):
         rc, _, err = self.build()
         self.assertEqual(rc, 5)
         self.assertIn("open tester-introduced", err)
+
+
+class TestAssuranceSections(ReportBase):
+    """§7.5 — reproduction / roadmap / detection / credentials sections."""
+
+    def test_reproduction_and_creds_sections_present(self):
+        self.make_reported_finding()
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("## Reproduction", doc)
+        self.assertIn("## Credential custody", doc)
+
+    def test_roadmap_not_retested_by_default(self):
+        self.make_reported_finding()
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("not-retested", doc)
+
+    def test_roadmap_shows_register_status(self):
+        self.make_reported_finding()
+        rc, _, err = H.run(REM.main, ["--engagement", self.name,
+                                      "--repo-root", str(self.tmp),
+                                      "--set", "F-001-vul-sqli",
+                                      "--status", "in-progress",
+                                      "--owner", "Bob"])
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 0, err)
+        doc = (self.eng / "report" / "report-assessment.md").read_text()
+        self.assertIn("in-progress", doc)
+        self.assertIn("Bob", doc)
+
+    def test_live_credential_refuses_report(self):
+        self.make_reported_finding()
+        rc, out, _ = H.authorize(self.name, self.tmp, "10.10.1.1", "scan")
+        did = out.strip().splitlines()[-1]
+        rc, _, err = H.run(K.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--register", "--kind",
+                                    "token", "--binding", "10.10.1.1",
+                                    "--source-decision", did, "--value", "s"])
+        self.assertEqual(rc, 0, err)
+        rc, _, err = self.build()
+        self.assertEqual(rc, 5)
+        self.assertIn("live credential", err)
+
+    def test_redteam_uncalibrated_refused(self):
+        H.make_engagement(self.tmp, name="eng-rt", mode="redteam")
+        H.verified_finding("eng-rt", self.tmp, fid="F-001-vul-rce")
+        rc, _, err = H.run(reportgen.main, ["--engagement", "eng-rt",
+                                            "--repo-root", str(self.tmp)])
+        self.assertEqual(rc, 5)
+        self.assertIn("calibration", err)
 
 
 if __name__ == "__main__":

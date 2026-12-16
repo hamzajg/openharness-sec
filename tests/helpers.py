@@ -117,3 +117,32 @@ def patch_resolver(ips):
     """Context manager replacing scope.resolve_host."""
     import unittest.mock as mock
     return mock.patch.object(S, "resolve_host", lambda h: list(ips))
+
+
+def verified_finding(name, repo_root, fid="F-001-vul-test", sev="high",
+                     cls="scan", target="10.10.1.1", tool="nmap"):
+    """Create + verify a finding against `target`; returns the authorize
+    decision id. Leaves the finding in the `verified` state."""
+    eng = Path(repo_root) / "pentest" / name
+    run(F.main, ["--engagement", name, "--repo-root", str(repo_root),
+                 "--new", "--id", fid, "--type", "vul", "--severity", sev,
+                 "--slug", fid.split("-", 2)[-1]])
+    (eng / "findings" / fid / "finding.md").write_text(
+        f"# {fid} [vul/{sev}] test\n\n## Summary\n\ns\n\n"
+        "## Evidence\n\n- E-001\n\n## Reproduction\n\n1. x\n\n"
+        "## Impact\n\ni\n\n## Remediation\n\nr\n\n"
+        "## MITRE\n\n- T1190\n\n## Detection\n\nd\n")
+    rc, out, err = authorize(name, repo_root, target, cls, tool=tool)
+    assert rc == 0, err
+    did = out.strip().splitlines()[-1]
+    ev = Path(repo_root) / "ev.bin"
+    ev.write_text("artifact")
+    rc, _, err = run(F.main, ["--engagement", name, "--repo-root",
+                              str(repo_root), "--add-evidence", "--finding",
+                              fid, "--decision", did, "--tool", tool,
+                              "--file", str(ev)])
+    assert rc == 0, err
+    rc, _, err = run(F.main, ["--engagement", name, "--repo-root",
+                              str(repo_root), "--verify", "--finding", fid])
+    assert rc == 0, err
+    return did

@@ -9,6 +9,7 @@ import scope as S
 import oracle
 import runtool
 import assets as A
+import creds as K
 
 
 class ScopeBase(unittest.TestCase):
@@ -357,6 +358,50 @@ class TestTimeboxRefusal(ScopeBase):
         self._arm_recon()
         rc, _, err = self.authorize("10.10.3.21", "scan")
         self.assertEqual(rc, 0, err)
+
+
+class TestCredentialReuseGuard(ScopeBase):
+    """§6.14 / §4.8 — `authorize --cred` refuses reuse outside binding."""
+
+    def _register(self, binding="10.10.1.1"):
+        did = H.verified_finding(self.name, self.tmp)
+        rc, _, err = H.run(K.main, ["--engagement", self.name, "--repo-root",
+                                    str(self.tmp), "--register", "--kind",
+                                    "password", "--binding", binding,
+                                    "--source-decision", did, "--value", "s"])
+        self.assertEqual(rc, 0, err)
+        return did
+
+    def _auth(self, target, cred):
+        return H.run(S.main, ["--engagement", self.name, "--repo-root",
+                              str(self.tmp), "--action", "authorize",
+                              "--targets", target, "--action-class", "scan",
+                              "--cred", cred])
+
+    def test_unknown_credential_refused(self):
+        rc, _, err = self._auth("10.10.1.1", "K-999")
+        self.assertEqual(rc, 6)
+        self.assertIn("not registered", err)
+
+    def test_outside_binding_refused_exit6(self):
+        self._register()
+        rc, _, err = self._auth("10.10.9.9", "K-001")
+        self.assertEqual(rc, 6)
+        self.assertIn("outside its binding", err)
+
+    def test_inside_binding_allowed(self):
+        self._register()
+        rc, out, err = self._auth("10.10.1.1", "K-001")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(out.strip(), r"d-\d{4}")
+
+    def test_non_live_credential_refused(self):
+        self._register()
+        H.run(K.main, ["--engagement", self.name, "--repo-root", str(self.tmp),
+                       "--revoke", "K-001", "--reason", "x"])
+        rc, _, err = self._auth("10.10.1.1", "K-001")
+        self.assertEqual(rc, 6)
+        self.assertIn("not live", err)
 
 
 if __name__ == "__main__":
